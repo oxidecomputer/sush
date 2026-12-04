@@ -900,11 +900,7 @@ mod test {
         );
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(&seq, &mut bytes).unwrap();
-        assert_eq!(
-            hex::encode(&bytes),
-            "5820000000000000000000000000000000000000000000000000\
-             00000199c82cc000"
-        );
+        assert_eq!(hex::encode(&bytes), "4800000199c82cc000");
         assert_eq!(
             ciborium::de::from_reader::<SessionSeq, _>(bytes.as_slice()).unwrap(),
             seq
@@ -921,19 +917,19 @@ mod test {
     #[test]
     fn pin_sush_nonce_compute() {
         let nonce = SessionSushNonce::compute(
-            SessionClientNonce::from_be_bytes([0x11; 32]),
-            SessionServerNonce::from_be_bytes([0x22; 32]),
+            SessionClientNonce::from_be_bytes([0x11; 16]),
+            SessionServerNonce::from_be_bytes([0x22; 16]),
         );
         assert_eq!(
             nonce.to_string(),
-            "shop-adapt-belt-pulse-order-try-local-record"
+            "clinic-reform-stem-wise-fox-pioneer-waste-advice"
         );
 
         // The field labels separate the operands: swapping the
         // inputs changes the nonce.
         let swapped = SessionSushNonce::compute(
-            SessionClientNonce::from_be_bytes([0x22; 32]),
-            SessionServerNonce::from_be_bytes([0x11; 32]),
+            SessionClientNonce::from_be_bytes([0x22; 16]),
+            SessionServerNonce::from_be_bytes([0x11; 16]),
         );
         assert_ne!(nonce, swapped);
     }
@@ -978,7 +974,7 @@ mod test {
         );
         assert_eq!(
             hex::encode(request.to_be_signed()),
-            "d4113979cbe6960081753fd91c8a636601dd6b8edd839dcb83fe3c60adaed7fa"
+            "9186688b5c3ecb27f5bd48b01417463d4fbd041ca25e7b0b7c0865cc9c11a67a"
         );
 
         let interactive = JobStartRequest::new(

@@ -14,17 +14,13 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use crypto_bigint::{
-    ArrayEncoding as _, CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U256,
-};
+use crypto_bigint::{CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U256};
 use rand::RngCore;
 use rand_core::OsRng;
 use schemars::JsonSchema;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
-use crate::wire::ExactBytes;
+use crate::hash::Hash;
 use crate::wordlist::{WORDLIST, WORDLIST_LEN};
 
 /// The BIP-39 word list contains no punctuation of any kind, so we are
@@ -54,30 +50,87 @@ impl<L: CodephraseLen> Codephrase<L> {
         Self::new(U256::from_be_bytes(bytes.into()))
     }
 
-    /// Construct a codephrase from its big-endian byte representation.
-    pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
-        Self::new(U256::from_be_bytes(bytes.into()))
-    }
-
     /// Construct a codephrase from a small integer.
     pub fn from_u64(value: u64) -> Self {
         Self::new(U256::from_u64(value))
     }
 
+    pub fn from_hash(hash: Hash) -> Self {
+        Self::new(U256::from_be_bytes((*hash.as_bytes()).into()))
+    }
+}
+
+impl Codephrase<Codephrase256> {
+    /// Construct a codephrase from its big-endian byte representation.
+    pub fn from_be_bytes(bytes: [u8; Codephrase256::ARRAY_LEN]) -> Self {
+        Self::new(U256::from_be_bytes(bytes.into()))
+    }
+
+    /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
+    pub fn from_be_bytes_checked(
+        bytes: [u8; Codephrase256::ARRAY_LEN],
+    ) -> Result<Self, InvalidCodephrase> {
+        Ok(Self::from_be_bytes(bytes))
+    }
+
     /// Get the underlying big-endian byte representation of the codephrase.
-    pub fn to_be_bytes(&self) -> [u8; 32] {
-        self.value.to_be_byte_array().into()
+    pub fn to_be_bytes(&self) -> [u8; Codephrase256::ARRAY_LEN] {
+        self.value.to_be_bytes().into()
+    }
+}
+
+impl Codephrase<Codephrase88> {
+    /// Construct a codephrase from its big-endian byte representation.
+    pub fn from_be_bytes(bytes: [u8; Codephrase88::ARRAY_LEN]) -> Self {
+        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase88::ARRAY_LEN as u32 * 8))
+    }
+
+    /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
+    pub fn from_be_bytes_checked(
+        bytes: [u8; Codephrase88::ARRAY_LEN],
+    ) -> Result<Self, InvalidCodephrase> {
+        let codephrase = Self::from_be_bytes(bytes);
+        if codephrase.to_be_bytes() != bytes {
+            return Err(InvalidCodephrase);
+        }
+        Ok(codephrase)
+    }
+
+    /// Get the underlying big-endian byte representation of the codephrase.
+    pub fn to_be_bytes(&self) -> [u8; Codephrase88::ARRAY_LEN] {
+        let (low, high) = self.value.split_mixed::<2, 2>();
+        assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
+        low.to_be_bytes().into()
     }
 }
 
 impl Codephrase<Codephrase44> {
+    /// Construct a codephrase from its big-endian byte representation.
+    pub fn from_be_bytes(bytes: [u8; Codephrase44::ARRAY_LEN]) -> Self {
+        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase44::ARRAY_LEN as u32 * 8))
+    }
+
+    /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
+    pub fn from_be_bytes_checked(
+        bytes: [u8; Codephrase44::ARRAY_LEN],
+    ) -> Result<Self, InvalidCodephrase> {
+        let codephrase = Self::from_be_bytes(bytes);
+        if codephrase.to_be_bytes() != bytes {
+            return Err(InvalidCodephrase);
+        }
+        Ok(codephrase)
+    }
+
+    /// Get the underlying big-endian byte representation of the codephrase.
+    pub fn to_be_bytes(&self) -> [u8; Codephrase44::ARRAY_LEN] {
+        let (low, high) = self.value.split_mixed::<1, 3>();
+        assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
+        low.to_be_bytes().into()
+    }
+
     /// Return the underlying value of this codephrase.
     pub fn to_u64(&self) -> u64 {
-        let bytes = self.to_be_bytes();
-        if bytes[..24].iter().any(|&byte| byte != 0) {
-            panic!("truncation didn't happen correctly");
-        }
-        u64::from_be_bytes(bytes[24..].try_into().expect("eight bytes"))
+        u64::from_be_bytes(self.to_be_bytes())
     }
 }
 
@@ -149,37 +202,6 @@ impl<L: CodephraseLen> FromStr for Codephrase<L> {
     }
 }
 
-/// Phrases for humans, raw big-endian bytes for binary formats.
-impl<L: CodephraseLen> Serialize for Codephrase<L> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            serializer.serialize_str(&self.to_string())
-        } else {
-            serializer.serialize_bytes(&self.to_be_bytes())
-        }
-    }
-}
-
-impl<'de, L: CodephraseLen> Deserialize<'de> for Codephrase<L> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if deserializer.is_human_readable() {
-            let string = <String as Deserialize>::deserialize(deserializer)?;
-            Self::from_str(&string).map_err(D::Error::custom)
-        } else {
-            let bytes = deserializer.deserialize_bytes(ExactBytes::<32>)?;
-            let int = U256::from_be_bytes(bytes.into());
-
-            // Check whether truncation happened.
-            let codephrase = Self::new(int);
-            if int != codephrase.value {
-                return Err(D::Error::custom(InvalidCodephrase));
-            }
-
-            Ok(codephrase)
-        }
-    }
-}
-
 /// Treat a codephrase as a string in JSON schemas.
 impl<L: CodephraseLen> JsonSchema for Codephrase<L> {
     fn schema_name() -> String {
@@ -202,6 +224,7 @@ impl<L: CodephraseLen> JsonSchema for Codephrase<L> {
 pub trait CodephraseLen {
     const BITS: u32;
     const WORDS: usize;
+    const ARRAY_LEN: usize;
 
     fn mask(value: U256) -> U256 {
         if Self::BITS == U256::BITS {
@@ -224,6 +247,7 @@ pub struct Codephrase256;
 impl CodephraseLen for Codephrase256 {
     const BITS: u32 = 256;
     const WORDS: usize = 24;
+    const ARRAY_LEN: usize = 32;
 }
 
 /// With 2048 words, an 8 word code phrase has 88 bits of entropy,
@@ -242,6 +266,7 @@ pub struct Codephrase88;
 impl CodephraseLen for Codephrase88 {
     const BITS: u32 = 88;
     const WORDS: usize = 8;
+    const ARRAY_LEN: usize = 16;
 }
 
 /// A four-word phrase carries 44 bits. Not enough for an identifier,
@@ -256,6 +281,7 @@ pub struct Codephrase44;
 impl CodephraseLen for Codephrase44 {
     const BITS: u32 = 44;
     const WORDS: usize = 4;
+    const ARRAY_LEN: usize = 8;
 }
 
 #[macro_export]
@@ -272,16 +298,16 @@ macro_rules! codephrase_newtype {
 
             #[allow(unused)]
             $vis fn from_hash(hash: $crate::hash::Hash) -> Self {
-                Self($crate::codephrases::Codephrase::from_be_bytes(*hash.as_bytes()))
+                Self($crate::codephrases::Codephrase::from_hash(hash))
             }
 
             #[allow(unused)]
-            $vis fn from_be_bytes(bytes: [u8; 32]) -> Self {
-                Self($crate::codephrases::Codephrase::from_be_bytes(bytes))
+            $vis fn from_be_bytes(bytes: [u8; <$crate::codephrases::$len as $crate::codephrases::CodephraseLen>::ARRAY_LEN]) -> Self {
+                Self($crate::codephrases::Codephrase::<$crate::codephrases::$len>::from_be_bytes(bytes))
             }
 
             #[allow(unused, clippy::wrong_self_convention)]
-            $vis fn to_be_bytes(&self) -> [u8; 32] {
+            $vis fn to_be_bytes(&self) -> [u8; <$crate::codephrases::$len as $crate::codephrases::CodephraseLen>::ARRAY_LEN] {
                 self.0.to_be_bytes()
             }
         }
@@ -308,13 +334,28 @@ macro_rules! codephrase_newtype {
 
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                self.0.serialize(serializer)
+                // Phrases for humans, raw big-endian bytes for binary formats.
+                if serializer.is_human_readable() {
+                    serializer.serialize_str(&self.to_string())
+                } else {
+                    serializer.serialize_bytes(&self.to_be_bytes())
+                }
             }
         }
 
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                Ok(Self($crate::codephrases::Codephrase::deserialize(deserializer)?))
+                use std::str::FromStr;
+                use serde::de::Error as _;
+                use $crate::codephrases::CodephraseLen;
+
+                if deserializer.is_human_readable() {
+                    let string = <String as serde::Deserialize>::deserialize(deserializer)?;
+                    Self::from_str(&string).map_err(D::Error::custom)
+                } else {
+                    let bytes = deserializer.deserialize_bytes($crate::wire::ExactBytes::<{ $crate::codephrases::$len::ARRAY_LEN }>)?;
+                    Ok(Self($crate::codephrases::Codephrase::<$crate::codephrases::$len>::from_be_bytes_checked(bytes).map_err(D::Error::custom)?))
+                }
             }
         }
     }
@@ -415,7 +456,7 @@ mod test {
         assert!(ciborium::de::from_reader::<EccR, _>(bytes.as_slice()).is_ok());
         assert!(ciborium::de::from_reader::<JobId, _>(bytes.as_slice()).is_err());
 
-        let canonical = JobId::from_be_bytes([0xff; 32]);
+        let canonical = JobId::from_be_bytes([0xff; 16]);
         assert_eq!(canonical.to_string().parse::<JobId>().unwrap(), canonical);
     }
 
