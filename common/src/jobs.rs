@@ -31,16 +31,14 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct JobId = Truncated;
+    pub struct JobId = Codephrase88;
 }
 
 impl slog::Value for JobId {
@@ -66,16 +64,14 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct SessionId = Truncated;
+    pub struct SessionId = Codephrase88;
 }
 
 impl SessionId {
@@ -131,8 +127,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -140,7 +134,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionClientNonce = Truncated;
+    pub struct SessionClientNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -149,8 +143,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -158,7 +150,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionServerNonce = Truncated;
+    pub struct SessionServerNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -167,8 +159,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -176,7 +166,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSushNonce = Truncated;
+    pub struct SessionSushNonce = Codephrase88;
 }
 
 impl SessionSushNonce {
@@ -199,8 +189,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -208,7 +196,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSignerNonce = Truncated;
+    pub struct SessionSignerNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -220,8 +208,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -229,7 +215,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSeq = Short;
+    pub struct SessionSeq = Codephrase44;
 }
 
 #[derive(Debug, Error)]
