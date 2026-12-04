@@ -5,7 +5,7 @@
 //! Random code phrases like `abstract misery favorite ordinary moon talk`.
 //!
 //! These are intended to serve not as secrets, but as representations
-//! of up to 256 bits of entropy (e.g., identifiers, signature scalars)
+//! of up to 384 bits of entropy (e.g., identifiers, signature scalars)
 //! that must be readily transmissible over low bandwidth channels (e.g.,
 //! email, voice, printed or handwritten notes, etc.).
 
@@ -14,7 +14,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use crypto_bigint::{CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U256};
+use crypto_bigint::{CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U384};
 use rand::RngCore;
 use rand_core::OsRng;
 use schemars::JsonSchema;
@@ -31,12 +31,12 @@ const WORD_SEPARATOR: &str = "-";
 /// Random code phrase like `abstract misery favorite ordinary moon talk`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Codephrase<L: CodephraseLen> {
-    value: U256,
+    value: U384,
     _phantom: PhantomData<L>,
 }
 
 impl<L: CodephraseLen> Codephrase<L> {
-    fn new(value: U256) -> Self {
+    fn new(value: U384) -> Self {
         Self {
             value: L::mask(value),
             _phantom: PhantomData,
@@ -45,44 +45,76 @@ impl<L: CodephraseLen> Codephrase<L> {
 
     /// Generate a new random codephrase.
     pub fn random() -> Self {
-        let mut bytes = [0; 32];
+        let mut bytes = [0; 48];
         OsRng.fill_bytes(&mut bytes);
-        Self::new(U256::from_be_bytes(bytes.into()))
+        Self::new(U384::from_be_bytes(bytes.into()))
     }
 
     /// Construct a codephrase from a small integer.
     pub fn from_u64(value: u64) -> Self {
-        Self::new(U256::from_u64(value))
+        Self::new(U384::from_u64(value))
     }
 
     pub fn from_hash(hash: Hash) -> Self {
-        Self::new(U256::from_be_bytes((*hash.as_bytes()).into()))
+        let bytes = hash.as_bytes();
+        Self::new(U384::from_be_slice_truncated(bytes, bytes.len() as u32 * 8))
+    }
+}
+
+impl Codephrase<Codephrase384> {
+    /// Construct a codephrase from its big-endian byte representation.
+    pub fn from_be_bytes(bytes: [u8; Codephrase384::ARRAY_LEN]) -> Self {
+        Self::new(U384::from_be_bytes(bytes.into()))
+    }
+
+    /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
+    pub fn from_be_bytes_checked(
+        bytes: [u8; Codephrase384::ARRAY_LEN],
+    ) -> Result<Self, InvalidCodephrase> {
+        Ok(Self::from_be_bytes(bytes))
+    }
+
+    /// Get the underlying big-endian byte representation of the codephrase.
+    pub fn to_be_bytes(&self) -> [u8; Codephrase384::ARRAY_LEN] {
+        self.value.to_be_bytes().into()
     }
 }
 
 impl Codephrase<Codephrase256> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase256::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_bytes(bytes.into()))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase256::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
     pub fn from_be_bytes_checked(
         bytes: [u8; Codephrase256::ARRAY_LEN],
     ) -> Result<Self, InvalidCodephrase> {
-        Ok(Self::from_be_bytes(bytes))
+        let codephrase = Self::from_be_bytes(bytes);
+        if codephrase.to_be_bytes() != bytes {
+            return Err(InvalidCodephrase);
+        }
+        Ok(codephrase)
     }
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase256::ARRAY_LEN] {
-        self.value.to_be_bytes().into()
+        let (low, high) = self.value.split_mixed::<4, 2>();
+        assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
+        low.to_be_bytes().into()
     }
 }
 
 impl Codephrase<Codephrase88> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase88::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase88::ARRAY_LEN as u32 * 8))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase88::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
@@ -98,7 +130,7 @@ impl Codephrase<Codephrase88> {
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase88::ARRAY_LEN] {
-        let (low, high) = self.value.split_mixed::<2, 2>();
+        let (low, high) = self.value.split_mixed::<2, 4>();
         assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
         low.to_be_bytes().into()
     }
@@ -107,7 +139,10 @@ impl Codephrase<Codephrase88> {
 impl Codephrase<Codephrase44> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase44::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase44::ARRAY_LEN as u32 * 8))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase44::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
@@ -123,7 +158,7 @@ impl Codephrase<Codephrase44> {
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase44::ARRAY_LEN] {
-        let (low, high) = self.value.split_mixed::<1, 3>();
+        let (low, high) = self.value.split_mixed::<1, 5>();
         assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
         low.to_be_bytes().into()
     }
@@ -143,7 +178,7 @@ impl<L: CodephraseLen> fmt::Display for Codephrase<L> {
         let mut n = self.value;
         let mut r;
         let mut words = Vec::with_capacity(L::WORDS);
-        while n > U256::ZERO {
+        while n > U384::ZERO {
             (n, r) = n.div_rem_limb_with_reciprocal(&b);
             words.push(word(r.0 as usize)); // accumulate little-endian
         }
@@ -175,8 +210,8 @@ impl<L: CodephraseLen> FromStr for Codephrase<L> {
     /// The empty phrase decodes to zero. Callers that must distinguish
     /// absent input from zero should check before decoding.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let b = U256::from_u64(WORDLIST_LEN as u64);
-        let mut n = U256::ZERO;
+        let b = U384::from_u64(WORDLIST_LEN as u64);
+        let mut n = U384::ZERO;
         let mut words = 0;
         for word in value
             .to_ascii_lowercase()
@@ -187,7 +222,7 @@ impl<L: CodephraseLen> FromStr for Codephrase<L> {
             if words > L::WORDS {
                 return Err(InvalidCodephrase);
             }
-            let r = U256::from_u64(index(word)? as u64);
+            let r = U384::from_u64(index(word)? as u64);
             n = Option::from(n.checked_mul(&b)).ok_or(InvalidCodephrase)?;
             n = Option::from(n.checked_add(&r)).ok_or(InvalidCodephrase)?;
         }
@@ -226,15 +261,28 @@ pub trait CodephraseLen {
     const WORDS: usize;
     const ARRAY_LEN: usize;
 
-    fn mask(value: U256) -> U256 {
-        if Self::BITS == U256::BITS {
+    fn mask(value: U384) -> U384 {
+        if Self::BITS == U384::BITS {
             return value;
         }
-        let mask = U256::from_u8(1)
+        let mask = U384::from_u8(1)
             .shl(Self::BITS)
-            .saturating_sub(&U256::from_u8(1));
+            .saturating_sub(&U384::from_u8(1));
         value.bitand(&mask)
     }
+}
+
+/// A codephrase containing 384 bits of information.
+///
+/// Since 2048<sup>34</sup> < 2<sup>384</sup> < 2048<sup>35</sup>,
+/// 35 words suffice to represent 384 bits with no redundancy.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Codephrase384;
+
+impl CodephraseLen for Codephrase384 {
+    const BITS: u32 = 384;
+    const WORDS: usize = 35;
+    const ARRAY_LEN: usize = 48;
 }
 
 /// A codephrase containing 256 bits of information.
@@ -381,6 +429,7 @@ fn index(word: &str) -> Result<usize, InvalidCodephrase> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crypto_bigint::U256;
     use std::collections::HashSet;
 
     codephrase_newtype! {
@@ -543,7 +592,7 @@ mod test {
     fn leading_zeros_after_truncation() {
         let truncated = Codephrase::<Codephrase88>::random();
         assert_eq!(
-            U256::from_u8(0),
+            U384::from_u8(0),
             truncated.value.shr(Codephrase88::BITS as _)
         );
     }
