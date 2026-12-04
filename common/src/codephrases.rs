@@ -5,7 +5,7 @@
 //! Random code phrases like `abstract misery favorite ordinary moon talk`.
 //!
 //! These are intended to serve not as secrets, but as representations
-//! of up to 256 bits of entropy (e.g., identifiers, signature scalars)
+//! of up to 384 bits of entropy (e.g., identifiers, signature scalars)
 //! that must be readily transmissible over low bandwidth channels (e.g.,
 //! email, voice, printed or handwritten notes, etc.).
 
@@ -14,7 +14,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
-use crypto_bigint::{CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U256};
+use crypto_bigint::{CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U384};
 use rand::RngCore;
 use rand_core::OsRng;
 use schemars::JsonSchema;
@@ -31,12 +31,12 @@ const WORD_SEPARATOR: &str = "-";
 /// Random code phrase like `abstract misery favorite ordinary moon talk`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Codephrase<L: CodephraseLen> {
-    value: U256,
+    value: U384,
     _phantom: PhantomData<L>,
 }
 
 impl<L: CodephraseLen> Codephrase<L> {
-    fn new(value: U256) -> Self {
+    fn new(value: U384) -> Self {
         Self {
             value: L::mask(value),
             _phantom: PhantomData,
@@ -45,44 +45,76 @@ impl<L: CodephraseLen> Codephrase<L> {
 
     /// Generate a new random codephrase.
     pub fn random() -> Self {
-        let mut bytes = [0; 32];
+        let mut bytes = [0; 48];
         OsRng.fill_bytes(&mut bytes);
-        Self::new(U256::from_be_bytes(bytes.into()))
+        Self::new(U384::from_be_bytes(bytes.into()))
     }
 
     /// Construct a codephrase from a small integer.
     pub fn from_u64(value: u64) -> Self {
-        Self::new(U256::from_u64(value))
+        Self::new(U384::from_u64(value))
     }
 
     pub fn from_hash(hash: Hash) -> Self {
-        Self::new(U256::from_be_bytes((*hash.as_bytes()).into()))
+        let bytes = hash.as_bytes();
+        Self::new(U384::from_be_slice_truncated(bytes, bytes.len() as u32 * 8))
+    }
+}
+
+impl Codephrase<Codephrase384> {
+    /// Construct a codephrase from its big-endian byte representation.
+    pub fn from_be_bytes(bytes: [u8; Codephrase384::ARRAY_LEN]) -> Self {
+        Self::new(U384::from_be_bytes(bytes.into()))
+    }
+
+    /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
+    pub fn from_be_bytes_checked(
+        bytes: [u8; Codephrase384::ARRAY_LEN],
+    ) -> Result<Self, InvalidCodephrase> {
+        Ok(Self::from_be_bytes(bytes))
+    }
+
+    /// Get the underlying big-endian byte representation of the codephrase.
+    pub fn to_be_bytes(&self) -> [u8; Codephrase384::ARRAY_LEN] {
+        self.value.to_be_bytes().into()
     }
 }
 
 impl Codephrase<Codephrase256> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase256::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_bytes(bytes.into()))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase256::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
     pub fn from_be_bytes_checked(
         bytes: [u8; Codephrase256::ARRAY_LEN],
     ) -> Result<Self, InvalidCodephrase> {
-        Ok(Self::from_be_bytes(bytes))
+        let codephrase = Self::from_be_bytes(bytes);
+        if codephrase.to_be_bytes() != bytes {
+            return Err(InvalidCodephrase);
+        }
+        Ok(codephrase)
     }
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase256::ARRAY_LEN] {
-        self.value.to_be_bytes().into()
+        let (low, high) = self.value.split_mixed::<4, 2>();
+        assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
+        low.to_be_bytes().into()
     }
 }
 
 impl Codephrase<Codephrase88> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase88::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase88::ARRAY_LEN as u32 * 8))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase88::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
@@ -98,7 +130,7 @@ impl Codephrase<Codephrase88> {
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase88::ARRAY_LEN] {
-        let (low, high) = self.value.split_mixed::<2, 2>();
+        let (low, high) = self.value.split_mixed::<2, 4>();
         assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
         low.to_be_bytes().into()
     }
@@ -107,7 +139,10 @@ impl Codephrase<Codephrase88> {
 impl Codephrase<Codephrase44> {
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; Codephrase44::ARRAY_LEN]) -> Self {
-        Self::new(U256::from_be_slice_truncated(&bytes, Codephrase44::ARRAY_LEN as u32 * 8))
+        Self::new(U384::from_be_slice_truncated(
+            &bytes,
+            Codephrase44::ARRAY_LEN as u32 * 8,
+        ))
     }
 
     /// Construct a codephrase from its big-endian byte representation, erroring out if truncated.
@@ -123,7 +158,7 @@ impl Codephrase<Codephrase44> {
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; Codephrase44::ARRAY_LEN] {
-        let (low, high) = self.value.split_mixed::<1, 3>();
+        let (low, high) = self.value.split_mixed::<1, 5>();
         assert!(high.is_zero_vartime(), "truncation didn't happen correctly");
         low.to_be_bytes().into()
     }
@@ -135,7 +170,7 @@ impl Codephrase<Codephrase44> {
 }
 
 impl<L: CodephraseLen> fmt::Display for Codephrase<L> {
-    /// Turn 256 bits of entropy into an un-padded big-endian code phrase.
+    /// Encode the value as an un-padded big-endian code phrase.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let b = Reciprocal::new(
             NonZeroLimb::new(Limb(WORDLIST_LEN as u64)).expect("should have some words"),
@@ -143,7 +178,7 @@ impl<L: CodephraseLen> fmt::Display for Codephrase<L> {
         let mut n = self.value;
         let mut r;
         let mut words = Vec::with_capacity(L::WORDS);
-        while n > U256::ZERO {
+        while n > U384::ZERO {
             (n, r) = n.div_rem_limb_with_reciprocal(&b);
             words.push(word(r.0 as usize)); // accumulate little-endian
         }
@@ -164,7 +199,7 @@ impl<L: CodephraseLen> fmt::Debug for Codephrase<L> {
 impl<L: CodephraseLen> FromStr for Codephrase<L> {
     type Err = InvalidCodephrase;
 
-    /// Decode a big endian code phrase into 256 bits of entropy.
+    /// Decode a big endian code phrase into a value of `L::BITS` bits.
     ///
     /// Decoding is non-injective, or "liberal" in the sense that it will
     /// accept non-canonical codephrases, e.g., ones with spaces instead of
@@ -175,8 +210,8 @@ impl<L: CodephraseLen> FromStr for Codephrase<L> {
     /// The empty phrase decodes to zero. Callers that must distinguish
     /// absent input from zero should check before decoding.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let b = U256::from_u64(WORDLIST_LEN as u64);
-        let mut n = U256::ZERO;
+        let b = U384::from_u64(WORDLIST_LEN as u64);
+        let mut n = U384::ZERO;
         let mut words = 0;
         for word in value
             .to_ascii_lowercase()
@@ -187,7 +222,7 @@ impl<L: CodephraseLen> FromStr for Codephrase<L> {
             if words > L::WORDS {
                 return Err(InvalidCodephrase);
             }
-            let r = U256::from_u64(index(word)? as u64);
+            let r = U384::from_u64(index(word)? as u64);
             n = Option::from(n.checked_mul(&b)).ok_or(InvalidCodephrase)?;
             n = Option::from(n.checked_add(&r)).ok_or(InvalidCodephrase)?;
         }
@@ -226,15 +261,28 @@ pub trait CodephraseLen {
     const WORDS: usize;
     const ARRAY_LEN: usize;
 
-    fn mask(value: U256) -> U256 {
-        if Self::BITS == U256::BITS {
+    fn mask(value: U384) -> U384 {
+        if Self::BITS == U384::BITS {
             return value;
         }
-        let mask = U256::from_u8(1)
+        let mask = U384::from_u8(1)
             .shl(Self::BITS)
-            .saturating_sub(&U256::from_u8(1));
+            .saturating_sub(&U384::from_u8(1));
         value.bitand(&mask)
     }
+}
+
+/// A codephrase containing 384 bits of information.
+///
+/// Since 2048<sup>34</sup> < 2<sup>384</sup> < 2048<sup>35</sup>,
+/// 35 words suffice to represent 384 bits with no redundancy.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Codephrase384;
+
+impl CodephraseLen for Codephrase384 {
+    const BITS: u32 = 384;
+    const WORDS: usize = 35;
+    const ARRAY_LEN: usize = 48;
 }
 
 /// A codephrase containing 256 bits of information.
@@ -381,45 +429,50 @@ fn index(word: &str) -> Result<usize, InvalidCodephrase> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use sha3::{Digest as _, Sha3_384};
     use std::collections::HashSet;
 
     codephrase_newtype! {
         #[derive(PartialEq, Eq, Hash, Clone, Copy)]
-        struct TestCodephrase = Codephrase256;
+        struct TestCodephrase = Codephrase384;
     }
 
-    fn round_trip(entropy: U256) -> String {
+    fn round_trip(entropy: U384) -> String {
         let codephrase = TestCodephrase::from_be_bytes(entropy.to_be_bytes().into());
         let decoded: TestCodephrase = codephrase.to_string().parse().unwrap();
         assert_eq!(codephrase, decoded);
         codephrase.to_string()
     }
 
+    fn hash384(data: &[u8]) -> U384 {
+        U384::from_be_slice(&Sha3_384::digest(data))
+    }
+
     #[test]
     fn trivial_codephrases() {
         let b = WORDLIST_LEN as u64;
-        assert_eq!(round_trip(U256::ZERO), "");
-        assert_eq!(round_trip(U256::ONE), "ability");
-        assert_eq!(round_trip(U256::from_u64(b - 1)), "zoo");
-        assert_eq!(round_trip(U256::from_u64(b)), "ability-abandon");
-        assert_eq!(round_trip(U256::from_u64(b + 1)), "ability-ability");
+        assert_eq!(round_trip(U384::ZERO), "");
+        assert_eq!(round_trip(U384::ONE), "ability");
+        assert_eq!(round_trip(U384::from_u64(b - 1)), "zoo");
+        assert_eq!(round_trip(U384::from_u64(b)), "ability-abandon");
+        assert_eq!(round_trip(U384::from_u64(b + 1)), "ability-ability");
         assert_eq!(
-            round_trip(U256::from_u64(b.pow(2))),
+            round_trip(U384::from_u64(b.pow(2))),
             "ability-abandon-abandon"
         );
         assert_eq!(
-            round_trip(U256::from_u64(b.pow(3))),
+            round_trip(U384::from_u64(b.pow(3))),
             "ability-abandon-abandon-abandon"
         );
         assert_eq!(
-            round_trip(U256::from_u64(b.pow(3) + 1)),
+            round_trip(U384::from_u64(b.pow(3) + 1)),
             "ability-abandon-abandon-ability"
         );
         assert_eq!(
-            round_trip(U256::from_u64(b.pow(3) + b - 1)),
+            round_trip(U384::from_u64(b.pow(3) + b - 1)),
             "ability-abandon-abandon-zoo"
         );
-        round_trip(U256::MAX);
+        round_trip(U384::MAX);
     }
 
     #[test]
@@ -429,15 +482,15 @@ mod test {
         assert!(TestCodephrase::from_str("abandon-plugh").is_err());
 
         // More words than any entropy encodes to.
-        let long = [word(0); Codephrase256::WORDS + 1].join(WORD_SEPARATOR);
+        let long = [word(0); Codephrase384::WORDS + 1].join(WORD_SEPARATOR);
         assert!(TestCodephrase::from_str(&long).is_err());
 
-        // 24-word values of 256 bits or more: the smallest, exactly
-        // 2^256, and the largest.
-        let mut smallest = vec![word(8)];
-        smallest.extend([word(0); Codephrase256::WORDS - 1]);
+        // 35-word values of 384 bits or more: the smallest, exactly
+        // 2^384, and the largest.
+        let mut smallest = vec![word(1024)];
+        smallest.extend([word(0); Codephrase384::WORDS - 1]);
         assert!(TestCodephrase::from_str(&smallest.join(WORD_SEPARATOR)).is_err());
-        let largest = [word(WORDLIST_LEN - 1); Codephrase256::WORDS].join(WORD_SEPARATOR);
+        let largest = [word(WORDLIST_LEN - 1); Codephrase384::WORDS].join(WORD_SEPARATOR);
         assert!(TestCodephrase::from_str(&largest).is_err());
     }
 
@@ -463,31 +516,29 @@ mod test {
     #[test]
     fn constant_codephrases() {
         assert_eq!(
-            round_trip(U256::from_be_slice(
-                crate::hash::hash(b"test phrase one").as_bytes()
-            )),
-            "above-favorite-secret-decorate-wolf-year-pencil-\
-             scan-cage-stage-neither-border-transfer-hamster-\
-             hand-journey-track-amazing-put-inmate-bread-\
-             fossil-sugar-metal"
+            round_trip(hash384(b"test phrase one")),
+            "culture-mosquito-donkey-record-vault-sick-use-\
+             spirit-suggest-unveil-sing-account-despair-shock-\
+             jacket-crane-torch-secret-cinnamon-onion-puzzle-\
+             gravity-various-invite-system-barrel-spell-\
+             chronic-index-ostrich-core-cycle-math-region-\
+             heart"
         );
         assert_eq!(
-            round_trip(U256::from_be_slice(
-                crate::hash::hash(b"another test phrase").as_bytes()
-            )),
-            "above-accident-quarter-topic-mango-chef-galaxy-\
-             brisk-company-tray-affair-lumber-raccoon-cat-\
-             devote-boy-festival-slab-trip-fantasy-drum-\
-             output-worry-chunk"
+            round_trip(hash384(b"another test phrase")),
+            "aerobic-final-spider-divide-music-erode-sunset-\
+             earn-join-robust-belt-route-other-blind-illegal-\
+             problem-repeat-candy-tell-day-coach-frozen-wear-\
+             plate-urge-beef-slim-pitch-rather-know-robot-\
+             outside-social-still-fabric"
         );
         assert_eq!(
-            round_trip(U256::from_be_slice(
-                crate::hash::hash(b"one more for luck!").as_bytes()
-            )),
-            "abstract-humor-genuine-clarify-flash-extend-\
-             hospital-hockey-reduce-picnic-avoid-crawl-voice-\
-             tool-cash-neck-enlist-gossip-unlock-crime-piano-\
-             gloom-search-video"
+            round_trip(hash384(b"one more for luck!")),
+            "announce-rural-tooth-equal-monkey-verb-insect-\
+             excuse-call-discover-chuckle-evil-damp-trim-\
+             often-medal-because-giraffe-agent-aerobic-animal-\
+             fox-mail-dawn-sting-endorse-evil-belt-danger-\
+             moral-help-indoor-help-mystery-any"
         );
     }
 
@@ -500,23 +551,23 @@ mod test {
         // (though you may run out of memory or time). The current value
         // was chosen to run in < 1 second on a modest development system.
         for _ in 0..10_000 {
-            let mut random = [0; 32];
+            let mut random = [0; 48];
             OsRng.fill_bytes(&mut random);
-            let nonce = U256::from_be_bytes(random.into());
+            let nonce = U384::from_be_bytes(random.into());
 
             let codephrase = round_trip(nonce);
             let n = codephrase.split(WORD_SEPARATOR).count();
 
             // Because we're using un-padded phrases, we have to guess at a
-            // lower bound for the number of words here. 16 should be safe;
+            // lower bound for the number of words here. 27 should be safe;
             // if you've hit that, congratulations! You've found a highly
             // unlikely run of leading zeros in your "entropy"! Realistically,
-            // phrases with 22 words are easy to find, 21 much harder. Below
+            // phrases with 34 words are easy to find, 33 much harder. Below
             // that, you should be mining for ₿ instead of running this test.
-            assert!(n > 16 && n <= 24, "{codephrase} has {n} words");
+            assert!(n > 27 && n <= 35, "{codephrase} has {n} words");
 
             // If this assertion fails, congratulations are again in order:
-            // you've found two distinct sets of 256 bits of "entropy" that
+            // you've found two distinct sets of 384 bits of "entropy" that
             // are exactly the same! Either something is deeply wrong with
             // the universe or our understanding of it, this code is broken,
             // or your OS RNG is not so R after all.
@@ -543,7 +594,7 @@ mod test {
     fn leading_zeros_after_truncation() {
         let truncated = Codephrase::<Codephrase88>::random();
         assert_eq!(
-            U256::from_u8(0),
+            U384::from_u8(0),
             truncated.value.shr(Codephrase88::BITS as _)
         );
     }
