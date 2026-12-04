@@ -303,7 +303,7 @@ impl FromStr for BoundCredentials {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Authn {
     Initial(Box<Credentials>),
-    Bound(BoundCredentials),
+    Bound(Box<BoundCredentials>),
 }
 
 impl FromStr for Authn {
@@ -313,7 +313,7 @@ impl FromStr for Authn {
         if AuthnParams::from_str(s)?.has("cnonce") {
             Ok(Self::Initial(Box::new(s.parse()?)))
         } else {
-            Ok(Self::Bound(s.parse()?))
+            Ok(Self::Bound(Box::new(s.parse()?)))
         }
     }
 }
@@ -757,7 +757,7 @@ mod test {
         );
         assert!(matches!(
             creds.to_string().parse::<Authn>().unwrap(),
-            Authn::Bound(parsed) if parsed == creds
+            Authn::Bound(parsed) if *parsed == creds
         ));
 
         // Without a signature, the header is only a claim.
@@ -765,7 +765,7 @@ mod test {
         assert_eq!(claimed.to_string(), format!("Sush key-id={}", creds.key_id));
         assert!(matches!(
             claimed.to_string().parse::<Authn>().unwrap(),
-            Authn::Bound(parsed) if parsed == claimed
+            Authn::Bound(parsed) if *parsed == claimed
         ));
         assert!(matches!(
             format!("{claimed}, seq=7").parse::<BoundCredentials>(),
