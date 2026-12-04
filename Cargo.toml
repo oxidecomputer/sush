@@ -21,7 +21,7 @@ bytesize = "2"
 chrono = { version = "0.4", features = ["serde"] }
 ciborium = "0.2"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-crypto-bigint = "0.5"
+crypto-bigint = "0.7"
 dropshot = "0.18"
 ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
 function_name = "0.3"

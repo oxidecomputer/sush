@@ -68,14 +68,13 @@ codephrase_newtype! {
     /// This structure is agnostic to the syntax of the string.
     #[derive(
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         PartialEq,
-        Serialize,
     )]
-    pub struct Nonce = Truncated;
+    pub struct Nonce = Codephrase256;
+
 }
 
 /// Authentication challenge.
@@ -154,8 +153,8 @@ impl RequestKey {
 
 codephrase_newtype! {
     /// The server half of an ephemeral request-signing key.
-    #[derive(Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-    pub struct RequestVerifier = Full;
+    #[derive(Clone, Eq, JsonSchema, PartialEq)]
+    pub struct RequestVerifier = Codephrase256;
 }
 
 impl RequestVerifier {
@@ -305,7 +304,7 @@ impl FromStr for BoundCredentials {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Authn {
     Initial(Box<Credentials>),
-    Bound(BoundCredentials),
+    Bound(Box<BoundCredentials>),
 }
 
 impl FromStr for Authn {
@@ -315,7 +314,7 @@ impl FromStr for Authn {
         if AuthnParams::from_str(s)?.has("cnonce") {
             Ok(Self::Initial(Box::new(s.parse()?)))
         } else {
-            Ok(Self::Bound(s.parse()?))
+            Ok(Self::Bound(Box::new(s.parse()?)))
         }
     }
 }
@@ -358,7 +357,7 @@ impl SeqWindow {
         if seq > self.highest {
             let shift = seq - self.highest;
             self.seen = if shift < SEQ_WINDOW {
-                self.seen.shl_vartime(shift as usize)
+                self.seen.shl_vartime(shift as u32)
             } else {
                 U256::ZERO
             };
@@ -367,10 +366,10 @@ impl SeqWindow {
             return true;
         }
         let age = self.highest - seq;
-        if age >= SEQ_WINDOW || self.seen.bit_vartime(age as usize) {
+        if age >= SEQ_WINDOW || self.seen.bit_vartime(age as u32) {
             return false;
         }
-        self.seen |= U256::ONE.shl_vartime(age as usize);
+        self.seen |= U256::ONE.shl_vartime(age as u32);
         true
     }
 }
@@ -667,7 +666,7 @@ mod test {
         let request = BoundRequest::new("get", "/target?via=14", 7);
         assert_eq!(
             hex::encode(request.to_be_signed(&key_id, &nonce)),
-            "1dba1e858c79a9699cf58de26b142bf4c3bbb0549c585f13b8001130c2f912c1"
+            "e2d2554b13f8d451954be5febeda4ff107f38b665deb6528d95127ad457989c0"
         );
 
         let mut epk = [0x66; 32];
@@ -759,7 +758,7 @@ mod test {
         );
         assert!(matches!(
             creds.to_string().parse::<Authn>().unwrap(),
-            Authn::Bound(parsed) if parsed == creds
+            Authn::Bound(parsed) if *parsed == creds
         ));
 
         // Without a signature, the header is only a claim.
@@ -767,7 +766,7 @@ mod test {
         assert_eq!(claimed.to_string(), format!("Sush key-id={}", creds.key_id));
         assert!(matches!(
             claimed.to_string().parse::<Authn>().unwrap(),
-            Authn::Bound(parsed) if parsed == claimed
+            Authn::Bound(parsed) if *parsed == claimed
         ));
         assert!(matches!(
             format!("{claimed}, seq=7").parse::<BoundCredentials>(),
