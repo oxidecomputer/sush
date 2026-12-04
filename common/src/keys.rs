@@ -53,16 +53,14 @@ codephrase_newtype! {
     /// encoded as a pseudorandom code phrase for storage & transport.
     #[derive(
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct KeyId = Truncated;
+    pub struct KeyId = Codephrase88;
 }
 
 impl From<&Self> for KeyId {
@@ -189,16 +187,14 @@ codephrase_newtype! {
     /// the signature algorithm assigns meaning.
     #[derive(
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct EccR = Full;
+    pub struct EccR = Codephrase256;
 }
 
 codephrase_newtype! {
@@ -208,16 +204,14 @@ codephrase_newtype! {
     /// [`EccR`].
     #[derive(
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct EccS = Full;
+    pub struct EccS = Codephrase256;
 }
 
 /// Code phrase encoded signature.

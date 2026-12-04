@@ -68,14 +68,13 @@ codephrase_newtype! {
     /// This structure is agnostic to the syntax of the string.
     #[derive(
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         PartialEq,
-        Serialize,
     )]
-    pub struct Nonce = Truncated;
+    pub struct Nonce = Codephrase256;
+
 }
 
 /// Authentication challenge.
@@ -154,8 +153,8 @@ impl RequestKey {
 
 codephrase_newtype! {
     /// The server half of an ephemeral request-signing key.
-    #[derive(Clone, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-    pub struct RequestVerifier = Full;
+    #[derive(Clone, Eq, JsonSchema, PartialEq)]
+    pub struct RequestVerifier = Codephrase256;
 }
 
 impl RequestVerifier {
