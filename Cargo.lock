@@ -5339,7 +5339,7 @@ dependencies = [
  "bytesize",
  "chrono",
  "ciborium",
- "crypto-bigint 0.5.5",
+ "crypto-bigint 0.7.11",
  "ed25519-dalek",
  "hex",
  "http 1.5.0",

@@ -15,9 +15,9 @@ use std::marker::PhantomData;
 use std::str::FromStr;
 
 use crypto_bigint::{
-    ArrayEncoding as _, CheckedAdd as _, CheckedMul as _, Encoding as _, Limb, Random as _,
-    Reciprocal, U256,
+    ArrayEncoding as _, CheckedAdd as _, Encoding as _, Limb, NonZeroLimb, Reciprocal, U256,
 };
+use rand::RngCore;
 use rand_core::OsRng;
 use schemars::JsonSchema;
 use serde::de::Error as _;
@@ -49,12 +49,14 @@ impl<L: CodephraseLen> Codephrase<L> {
 
     /// Generate a new random codephrase.
     pub fn random() -> Self {
-        Self::new(U256::random(&mut OsRng))
+        let mut bytes = [0; 32];
+        OsRng.fill_bytes(&mut bytes);
+        Self::new(U256::from_be_bytes(bytes.into()))
     }
 
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
-        Self::new(U256::from_be_bytes(bytes))
+        Self::new(U256::from_be_bytes(bytes.into()))
     }
 
     /// Construct a codephrase from a small integer.
@@ -82,12 +84,14 @@ impl Codephrase<Codephrase44> {
 impl<L: CodephraseLen> fmt::Display for Codephrase<L> {
     /// Turn 256 bits of entropy into an un-padded big-endian code phrase.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let b = Reciprocal::new(Limb(WORDLIST_LEN as u64)).expect("should have some words");
+        let b = Reciprocal::new(
+            NonZeroLimb::new(Limb(WORDLIST_LEN as u64)).expect("should have some words"),
+        );
         let mut n = self.value;
         let mut r;
         let mut words = Vec::with_capacity(L::WORDS);
         while n > U256::ZERO {
-            (n, r) = n.ct_div_rem_limb_with_reciprocal(&b);
+            (n, r) = n.div_rem_limb_with_reciprocal(&b);
             words.push(word(r.0 as usize)); // accumulate little-endian
         }
         words.reverse(); // emit big-endian
@@ -163,7 +167,7 @@ impl<'de, L: CodephraseLen> Deserialize<'de> for Codephrase<L> {
             Self::from_str(&string).map_err(D::Error::custom)
         } else {
             let bytes = deserializer.deserialize_bytes(ExactBytes::<32>)?;
-            let int = U256::from_be_bytes(bytes);
+            let int = U256::from_be_bytes(bytes.into());
 
             // Check whether truncation happened.
             let codephrase = Self::new(int);
@@ -196,7 +200,7 @@ impl<L: CodephraseLen> JsonSchema for Codephrase<L> {
 }
 
 pub trait CodephraseLen {
-    const BITS: usize;
+    const BITS: u32;
     const WORDS: usize;
 
     fn mask(value: U256) -> U256 {
@@ -218,7 +222,7 @@ pub trait CodephraseLen {
 pub struct Codephrase256;
 
 impl CodephraseLen for Codephrase256 {
-    const BITS: usize = 256;
+    const BITS: u32 = 256;
     const WORDS: usize = 24;
 }
 
@@ -236,7 +240,7 @@ impl CodephraseLen for Codephrase256 {
 pub struct Codephrase88;
 
 impl CodephraseLen for Codephrase88 {
-    const BITS: usize = 88;
+    const BITS: u32 = 88;
     const WORDS: usize = 8;
 }
 
@@ -250,7 +254,7 @@ impl CodephraseLen for Codephrase88 {
 pub struct Codephrase44;
 
 impl CodephraseLen for Codephrase44 {
-    const BITS: usize = 44;
+    const BITS: u32 = 44;
     const WORDS: usize = 4;
 }
 
@@ -344,7 +348,7 @@ mod test {
     }
 
     fn round_trip(entropy: U256) -> String {
-        let codephrase = TestCodephrase::from_be_bytes(entropy.to_be_bytes());
+        let codephrase = TestCodephrase::from_be_bytes(entropy.to_be_bytes().into());
         let decoded: TestCodephrase = codephrase.to_string().parse().unwrap();
         assert_eq!(codephrase, decoded);
         codephrase.to_string()
@@ -455,7 +459,10 @@ mod test {
         // (though you may run out of memory or time). The current value
         // was chosen to run in < 1 second on a modest development system.
         for _ in 0..10_000 {
-            let nonce = U256::random(&mut OsRng);
+            let mut random = [0; 32];
+            OsRng.fill_bytes(&mut random);
+            let nonce = U256::from_be_bytes(random.into());
+
             let codephrase = round_trip(nonce);
             let n = codephrase.split(WORD_SEPARATOR).count();
 
