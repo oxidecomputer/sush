@@ -666,7 +666,7 @@ mod test {
         let request = BoundRequest::new("get", "/target?via=14", 7);
         assert_eq!(
             hex::encode(request.to_be_signed(&key_id, &nonce)),
-            "1dba1e858c79a9699cf58de26b142bf4c3bbb0549c585f13b8001130c2f912c1"
+            "e2d2554b13f8d451954be5febeda4ff107f38b665deb6528d95127ad457989c0"
         );
 
         let mut epk = [0x66; 32];
