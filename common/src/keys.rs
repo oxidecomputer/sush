@@ -15,13 +15,13 @@ use std::fmt;
 use std::ops::Deref;
 
 use bytes::{Buf as _, BufMut as _, BytesMut};
-use crypto_bigint::{ArrayEncoding as _, Random as _, U128};
 use ed25519_dalek::{
     Signature as Ed25519Signature, Signer as _, SigningKey as Ed25519SigningKey,
     VerifyingKey as Ed25519VerifyingKey,
 };
 use p256::pkcs8::{self, EncodePrivateKey as _};
 use p256::{SecretKey as P256SecretKey, ecdsa};
+use rand::RngCore as _;
 use rand_core::OsRng;
 use schemars::schema::Schema;
 use schemars::{JsonSchema, SchemaGenerator};
@@ -953,9 +953,10 @@ impl EphemeralKey {
     }
 
     fn generate_serial_number() -> Result<SerialNumber, KeyError> {
-        Ok(SerialNumber::new(
-            &U128::random(&mut OsRng).to_be_byte_array(),
-        )?)
+        let mut random = [0; 16];
+        OsRng.fill_bytes(&mut random);
+
+        Ok(SerialNumber::new(&random)?)
     }
 
     fn tbs_certificate(

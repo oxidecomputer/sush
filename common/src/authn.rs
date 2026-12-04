@@ -356,7 +356,7 @@ impl SeqWindow {
         if seq > self.highest {
             let shift = seq - self.highest;
             self.seen = if shift < SEQ_WINDOW {
-                self.seen.shl_vartime(shift as usize)
+                self.seen.shl_vartime(shift as u32)
             } else {
                 U256::ZERO
             };
@@ -365,10 +365,10 @@ impl SeqWindow {
             return true;
         }
         let age = self.highest - seq;
-        if age >= SEQ_WINDOW || self.seen.bit_vartime(age as usize) {
+        if age >= SEQ_WINDOW || self.seen.bit_vartime(age as u32) {
             return false;
         }
-        self.seen |= U256::ONE.shl_vartime(age as usize);
+        self.seen |= U256::ONE.shl_vartime(age as u32);
         true
     }
 }
