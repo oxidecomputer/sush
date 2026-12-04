@@ -241,7 +241,7 @@ impl SessionSeq {
     }
 
     pub fn as_unix_millis(&self) -> u64 {
-        self.0.to_u64().expect("a sequence number is four words")
+        self.0.to_u64()
     }
 }
 
