@@ -31,7 +31,7 @@ use sush_api::{JobStartParams, JobWait, SessionDetails};
 use sush_client::context::Authz;
 use sush_client::{Client, ResponseValue};
 use sush_common::authn::{Challenge, ChallengeResponse, Credentials, Identity, RequestKey};
-use sush_common::codephrases::Codephrase;
+use sush_common::codephrases::{Codephrase, Codephrase88};
 use sush_common::jobs::{
     JobId, JobMode, JobStartRequest, Session, SessionClientNonce, SessionId, SessionPreimage,
     SessionSeq, SessionSignerNonce, SessionSushNonce, VerifiedJob,
@@ -150,7 +150,7 @@ impl SignJobRequest for EphemeralKey {
 pub fn ephemeral_test_subject() -> Name {
     let mut buf = [0; 8];
     OsRng.fill_bytes(&mut buf);
-    let id = Codephrase::random().truncate();
+    let id = Codephrase::<Codephrase88>::random();
     format!("CN=Ephemeral Test Key {id},O=Oxide Computer Company,C=US")
         .parse()
         .unwrap()

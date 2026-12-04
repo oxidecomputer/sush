@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::marker::PhantomData;
 use std::str::FromStr;
 
 use crypto_bigint::{
@@ -26,66 +27,39 @@ use thiserror::Error;
 use crate::wire::ExactBytes;
 use crate::wordlist::{WORDLIST, WORDLIST_LEN};
 
-/// Entropy is treated as an integer whose base is to be changed
-/// to 2048, which gives us indexes into the BIP-39 word list.
-/// Since 2048<sup>23</sup> < 2<sup>256</sup> < 2048<sup>24</sup>,
-/// 24 words suffice to represent 256 bits with no redundancy.
-const PHRASE_WORDS_256: usize = 24;
-
 /// The BIP-39 word list contains no punctuation of any kind, so we are
 /// free to use ASCII hyphen (`-`) as the default word separator. Decoding
 /// will also accept arbitrary ASCII whitespace as word separators.
 const WORD_SEPARATOR: &str = "-";
 
-/// With 2048 words, an 8 word code phrase has ~88 bits of entropy,
-/// making it suitable for use as a unique, hard-to-guess identifier,
-/// but not a secret.
-///
-/// Note that the security of the Support Shell protocol (RFD 620) does
-/// *not* rely on such identifiers being unguessable; it relies only on
-/// the strength of the signatures produced over these phrases.
-const TRUNCATED_BITS: u32 = 88;
-
-/// A four-word phrase carries 44 bits. Not enough for an identifier,
-/// but room enough for a small ordered value, like a Unix time in
-/// milliseconds.
-const SHORT_BITS: u32 = 44;
-
 /// Random code phrase like `abstract misery favorite ordinary moon talk`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Codephrase(U256);
+pub struct Codephrase<L: CodephraseLen> {
+    value: U256,
+    _phantom: PhantomData<L>,
+}
 
-impl Codephrase {
+impl<L: CodephraseLen> Codephrase<L> {
+    fn new(value: U256) -> Self {
+        Self {
+            value: L::mask(value),
+            _phantom: PhantomData,
+        }
+    }
+
     /// Generate a new random codephrase.
     pub fn random() -> Self {
-        Self(U256::random(&mut OsRng))
-    }
-
-    /// Turn 256 bits of entropy into a reasonably unique code phrase,
-    /// around eight words.
-    pub fn truncate(self) -> Self {
-        self.mask(TRUNCATED_BITS)
-    }
-
-    /// Chop entropy down to four words; see `SHORT_BITS`.
-    pub fn shorten(self) -> Self {
-        self.mask(SHORT_BITS)
-    }
-
-    /// Keep only the low-order bits of some entropy.
-    fn mask(self, bits: u32) -> Self {
-        let mask = U256::from_u128((1 << bits) - 1);
-        Self(self.0.bitand(&mask))
+        Self::new(U256::random(&mut OsRng))
     }
 
     /// Construct a codephrase from its big-endian byte representation.
     pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
-        Self(U256::from_be_bytes(bytes))
+        Self::new(U256::from_be_bytes(bytes))
     }
 
     /// Construct a codephrase from a small integer.
     pub fn from_u64(value: u64) -> Self {
-        Self(U256::from_u64(value))
+        Self::new(U256::from_u64(value))
     }
 
     /// Return the small integer represented by a codephrase,
@@ -102,17 +76,17 @@ impl Codephrase {
 
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; 32] {
-        self.0.to_be_byte_array().into()
+        self.value.to_be_byte_array().into()
     }
 }
 
-impl fmt::Display for Codephrase {
+impl<L: CodephraseLen> fmt::Display for Codephrase<L> {
     /// Turn 256 bits of entropy into an un-padded big-endian code phrase.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let b = Reciprocal::new(Limb(WORDLIST_LEN as u64)).expect("should have some words");
-        let mut n = self.0;
+        let mut n = self.value;
         let mut r;
-        let mut words = Vec::with_capacity(PHRASE_WORDS_256);
+        let mut words = Vec::with_capacity(L::WORDS);
         while n > U256::ZERO {
             (n, r) = n.ct_div_rem_limb_with_reciprocal(&b);
             words.push(word(r.0 as usize)); // accumulate little-endian
@@ -123,7 +97,7 @@ impl fmt::Display for Codephrase {
     }
 }
 
-impl fmt::Debug for Codephrase {
+impl<L: CodephraseLen> fmt::Debug for Codephrase<L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Codephrase")
             .field(&format_args!("{self}"))
@@ -131,7 +105,7 @@ impl fmt::Debug for Codephrase {
     }
 }
 
-impl FromStr for Codephrase {
+impl<L: CodephraseLen> FromStr for Codephrase<L> {
     type Err = InvalidCodephrase;
 
     /// Decode a big endian code phrase into 256 bits of entropy.
@@ -154,19 +128,26 @@ impl FromStr for Codephrase {
             .split_ascii_whitespace()
         {
             words += 1;
-            if words > PHRASE_WORDS_256 {
+            if words > L::WORDS {
                 return Err(InvalidCodephrase);
             }
             let r = U256::from_u64(index(word)? as u64);
             n = Option::from(n.checked_mul(&b)).ok_or(InvalidCodephrase)?;
             n = Option::from(n.checked_add(&r)).ok_or(InvalidCodephrase)?;
         }
-        Ok(Self(n))
+
+        // Check whether truncation happened.
+        let codephrase = Self::new(n);
+        if codephrase.value != n {
+            return Err(InvalidCodephrase);
+        }
+
+        Ok(codephrase)
     }
 }
 
 /// Phrases for humans, raw big-endian bytes for binary formats.
-impl Serialize for Codephrase {
+impl<L: CodephraseLen> Serialize for Codephrase<L> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
             serializer.serialize_str(&self.to_string())
@@ -176,21 +157,28 @@ impl Serialize for Codephrase {
     }
 }
 
-impl<'de> Deserialize<'de> for Codephrase {
+impl<'de, L: CodephraseLen> Deserialize<'de> for Codephrase<L> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if deserializer.is_human_readable() {
             let string = <String as Deserialize>::deserialize(deserializer)?;
             Self::from_str(&string).map_err(D::Error::custom)
         } else {
-            Ok(Self::from_be_bytes(
-                deserializer.deserialize_bytes(ExactBytes::<32>)?,
-            ))
+            let bytes = deserializer.deserialize_bytes(ExactBytes::<32>)?;
+            let int = U256::from_be_bytes(bytes);
+
+            // Check whether truncation happened.
+            let codephrase = Self::new(int);
+            if int != codephrase.value {
+                return Err(D::Error::custom(InvalidCodephrase));
+            }
+
+            Ok(codephrase)
         }
     }
 }
 
 /// Treat a codephrase as a string in JSON schemas.
-impl JsonSchema for Codephrase {
+impl<L: CodephraseLen> JsonSchema for Codephrase<L> {
     fn schema_name() -> String {
         String::schema_name()
     }
@@ -208,62 +196,88 @@ impl JsonSchema for Codephrase {
     }
 }
 
+pub trait CodephraseLen {
+    const BITS: usize;
+    const WORDS: usize;
+
+    fn mask(value: U256) -> U256 {
+        if Self::BITS == U256::BITS {
+            return value;
+        }
+        let mask = U256::from_u8(1)
+            .shl(Self::BITS)
+            .saturating_sub(&U256::from_u8(1));
+        value.bitand(&mask)
+    }
+}
+
+/// A codephrase containing 256 bits of information.
+///
+/// Since 2048<sup>23</sup> < 2<sup>256</sup> < 2048<sup>24</sup>,
+/// 24 words suffice to represent 256 bits with no redundancy.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Codephrase256;
+
+impl CodephraseLen for Codephrase256 {
+    const BITS: usize = 256;
+    const WORDS: usize = 24;
+}
+
+/// With 2048 words, an 8 word code phrase has 88 bits of entropy,
+/// making it suitable for use as a unique, hard-to-guess identifier,
+/// but not a secret.
+///
+/// Note that the security of the Support Shell protocol (RFD 620) does
+/// *not* rely on such identifiers being unguessable; it relies only on
+/// the strength of the signatures produced over these phrases.
+///
+/// Since 2048<sup>8</sup> == 2<sup>88</sup>, 8 words suffice to
+/// represent 88 bits with no redundancy.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Codephrase88;
+
+impl CodephraseLen for Codephrase88 {
+    const BITS: usize = 88;
+    const WORDS: usize = 8;
+}
+
+/// A four-word phrase carries 44 bits. Not enough for an identifier,
+/// but room enough for a small ordered value, like a Unix time in
+/// milliseconds.
+///
+/// Since 2048<sup>4</sup> == 2<sup>44</sup>, 4 words suffice to
+/// represent 44 bits with no redundancy.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Codephrase44;
+
+impl CodephraseLen for Codephrase44 {
+    const BITS: usize = 44;
+    const WORDS: usize = 4;
+}
+
 #[macro_export]
 macro_rules! codephrase_newtype {
     ($(#[$meta:meta])* $vis:vis struct $name:ident = $len:ident;) => {
         $(#[$meta])*
-        #[serde(
-            into = "crate::codephrases::Codephrase",
-            try_from = "crate::codephrases::Codephrase"
-        )]
-        $vis struct $name($crate::codephrases::Codephrase);
-
-        impl From<$name> for $crate::codephrases::Codephrase {
-            fn from(value: $name) -> Self {
-                value.0
-            }
-        }
-
-        /// Fail on values wider than the type allows, canonicalizing
-        /// both parsed and deserialized values.
-        impl TryFrom<$crate::codephrases::Codephrase> for $name {
-            type Error = $crate::codephrases::InvalidCodephrase;
-
-            fn try_from(
-                codephrase: $crate::codephrases::Codephrase,
-            ) -> Result<Self, Self::Error> {
-                let length = $crate::codephrases::CodephraseLength::$len;
-                if length.canonical(codephrase) != codephrase {
-                    return Err($crate::codephrases::InvalidCodephrase);
-                }
-                Ok(Self(codephrase))
-            }
-        }
+        $vis struct $name($crate::codephrases::Codephrase<$crate::codephrases::$len>);
 
         impl $name {
             #[allow(unused)]
             $vis fn random() -> Self {
-                let length = $crate::codephrases::CodephraseLength::$len;
-                Self(length.canonical($crate::codephrases::Codephrase::random()))
+                Self($crate::codephrases::Codephrase::random())
             }
 
             #[allow(unused)]
             $vis fn from_hash(hash: $crate::hash::Hash) -> Self {
-                let length = $crate::codephrases::CodephraseLength::$len;
-                Self(length.canonical(
-                    $crate::codephrases::Codephrase::from_be_bytes(*hash.as_bytes()),
-                ))
+                Self($crate::codephrases::Codephrase::from_be_bytes(*hash.as_bytes()))
             }
 
             #[allow(unused)]
             $vis fn from_be_bytes(bytes: [u8; 32]) -> Self {
-                let length = $crate::codephrases::CodephraseLength::$len;
-                Self(length.canonical(
-                    $crate::codephrases::Codephrase::from_be_bytes(bytes),
-                ))
+                Self($crate::codephrases::Codephrase::from_be_bytes(bytes))
             }
 
-            #[allow(unused)]
+            #[allow(unused, clippy::wrong_self_convention)]
             $vis fn to_be_bytes(&self) -> [u8; 32] {
                 self.0.to_be_bytes()
             }
@@ -277,7 +291,7 @@ macro_rules! codephrase_newtype {
 
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                <$crate::codephrases::Codephrase as std::fmt::Display>::fmt(&self.0, f)
+                <$crate::codephrases::Codephrase<$crate::codephrases::$len> as std::fmt::Display>::fmt(&self.0, f)
             }
         }
 
@@ -285,26 +299,20 @@ macro_rules! codephrase_newtype {
             type Err = $crate::codephrases::InvalidCodephrase;
 
             fn from_str(s: &str) -> Result<$name, Self::Err> {
-                s.parse::<$crate::codephrases::Codephrase>()?.try_into()
+                Ok(Self(s.parse::<$crate::codephrases::Codephrase<$crate::codephrases::$len>>()?))
             }
         }
-    }
-}
 
-#[derive(Clone, Copy)]
-pub enum CodephraseLength {
-    Full,
-    Truncated,
-    Short,
-}
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.0.serialize(serializer)
+            }
+        }
 
-impl CodephraseLength {
-    /// Construct a codephrase of canonical length by discarding entropy.
-    pub fn canonical(self, codephrase: Codephrase) -> Codephrase {
-        match self {
-            Self::Full => codephrase,
-            Self::Truncated => codephrase.truncate(),
-            Self::Short => codephrase.shorten(),
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                Ok(Self($crate::codephrases::Codephrase::deserialize(deserializer)?))
+            }
         }
     }
 }
@@ -331,9 +339,14 @@ mod test {
     use super::*;
     use std::collections::HashSet;
 
+    codephrase_newtype! {
+        #[derive(PartialEq, Eq, Hash, Clone, Copy)]
+        struct TestCodephrase = Codephrase256;
+    }
+
     fn round_trip(entropy: U256) -> String {
-        let codephrase = Codephrase::from_be_bytes(entropy.to_be_bytes());
-        let decoded: Codephrase = codephrase.to_string().parse().unwrap();
+        let codephrase = TestCodephrase::from_be_bytes(entropy.to_be_bytes());
+        let decoded: TestCodephrase = codephrase.to_string().parse().unwrap();
         assert_eq!(codephrase, decoded);
         codephrase.to_string()
     }
@@ -367,28 +380,38 @@ mod test {
 
     #[test]
     fn small_integers() {
-        assert_eq!(Codephrase::from_u64(0).to_u64(), Some(0));
-        assert_eq!(Codephrase::from_u64(u64::MAX).to_u64(), Some(u64::MAX));
-        assert_eq!(Codephrase::from_be_bytes([0x01; 32]).to_u64(), None);
+        assert_eq!(
+            TestCodephrase(Codephrase::new(U256::from_u64(0)))
+                .0
+                .to_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            TestCodephrase(Codephrase::new(U256::from_u64(u64::MAX)))
+                .0
+                .to_u64(),
+            Some(u64::MAX)
+        );
+        assert_eq!(TestCodephrase::from_be_bytes([0x01; 32]).0.to_u64(), None);
     }
 
     #[test]
     fn non_phrases() {
         // Unknown words, wherever they appear.
-        assert!(Codephrase::from_str("plugh").is_err());
-        assert!(Codephrase::from_str("abandon-plugh").is_err());
+        assert!(TestCodephrase::from_str("plugh").is_err());
+        assert!(TestCodephrase::from_str("abandon-plugh").is_err());
 
         // More words than any entropy encodes to.
-        let long = [word(0); PHRASE_WORDS_256 + 1].join(WORD_SEPARATOR);
-        assert!(Codephrase::from_str(&long).is_err());
+        let long = [word(0); Codephrase256::WORDS + 1].join(WORD_SEPARATOR);
+        assert!(TestCodephrase::from_str(&long).is_err());
 
         // 24-word values of 256 bits or more: the smallest, exactly
         // 2^256, and the largest.
         let mut smallest = vec![word(8)];
-        smallest.extend([word(0); PHRASE_WORDS_256 - 1]);
-        assert!(Codephrase::from_str(&smallest.join(WORD_SEPARATOR)).is_err());
-        let largest = [word(WORDLIST_LEN - 1); PHRASE_WORDS_256].join(WORD_SEPARATOR);
-        assert!(Codephrase::from_str(&largest).is_err());
+        smallest.extend([word(0); Codephrase256::WORDS - 1]);
+        assert!(TestCodephrase::from_str(&smallest.join(WORD_SEPARATOR)).is_err());
+        let largest = [word(WORDLIST_LEN - 1); Codephrase256::WORDS].join(WORD_SEPARATOR);
+        assert!(TestCodephrase::from_str(&largest).is_err());
     }
 
     #[test]
@@ -478,17 +501,20 @@ mod test {
     fn id_phrases() {
         let mut seen = HashSet::new();
         for _ in 0..10_000 {
-            let id = Codephrase::random().truncate();
+            let id = TestCodephrase::random();
             assert!(seen.insert(id), "duplicate ID {id}");
 
-            let roundtrip = Codephrase::from_str(&id.to_string()).unwrap();
+            let roundtrip = TestCodephrase::from_str(&id.to_string()).unwrap();
             assert_eq!(id, roundtrip);
         }
     }
 
     #[test]
     fn leading_zeros_after_truncation() {
-        let truncated = Codephrase::random().truncate();
-        assert_eq!(U256::from_u8(0), truncated.0.shr(TRUNCATED_BITS as _));
+        let truncated = Codephrase::<Codephrase88>::random();
+        assert_eq!(
+            U256::from_u8(0),
+            truncated.value.shr(Codephrase88::BITS as _)
+        );
     }
 }
