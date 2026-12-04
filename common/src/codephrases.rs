@@ -62,21 +62,20 @@ impl<L: CodephraseLen> Codephrase<L> {
         Self::new(U256::from_u64(value))
     }
 
-    /// Return the small integer represented by a codephrase,
-    /// or `None` if it is wider than 64 bits.
-    pub fn to_u64(&self) -> Option<u64> {
-        let bytes = self.to_be_bytes();
-        if bytes[..24].iter().any(|&byte| byte != 0) {
-            return None;
-        }
-        Some(u64::from_be_bytes(
-            bytes[24..].try_into().expect("eight bytes"),
-        ))
-    }
-
     /// Get the underlying big-endian byte representation of the codephrase.
     pub fn to_be_bytes(&self) -> [u8; 32] {
         self.value.to_be_byte_array().into()
+    }
+}
+
+impl Codephrase<Codephrase44> {
+    /// Return the underlying value of this codephrase.
+    pub fn to_u64(&self) -> u64 {
+        let bytes = self.to_be_bytes();
+        if bytes[..24].iter().any(|&byte| byte != 0) {
+            panic!("truncation didn't happen correctly");
+        }
+        u64::from_be_bytes(bytes[24..].try_into().expect("eight bytes"))
     }
 }
 
@@ -376,23 +375,6 @@ mod test {
             "ability-abandon-abandon-zoo"
         );
         round_trip(U256::MAX);
-    }
-
-    #[test]
-    fn small_integers() {
-        assert_eq!(
-            TestCodephrase(Codephrase::new(U256::from_u64(0)))
-                .0
-                .to_u64(),
-            Some(0)
-        );
-        assert_eq!(
-            TestCodephrase(Codephrase::new(U256::from_u64(u64::MAX)))
-                .0
-                .to_u64(),
-            Some(u64::MAX)
-        );
-        assert_eq!(TestCodephrase::from_be_bytes([0x01; 32]).0.to_u64(), None);
     }
 
     #[test]
