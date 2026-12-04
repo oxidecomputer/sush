@@ -249,7 +249,7 @@ impl SessionSeq {
 pub enum LastJob {
     #[default]
     None,
-    Some(SignedJob),
+    Some(Box<SignedJob>),
     Burned(JobId),
     Resumed(JobId),
 }
@@ -297,7 +297,7 @@ impl Session {
     }
 
     pub fn job_started(&mut self, job: SignedJob) {
-        self.last_job = LastJob::Some(job)
+        self.last_job = LastJob::Some(Box::new(job))
     }
 
     pub fn next_job_id(&self) -> JobId {
