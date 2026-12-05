@@ -1001,11 +1001,9 @@ mod test {
         let signed = Signed::new(
             request,
             KeyId::random(),
-            EncodedSignature {
+            EncodedSignature::Ed25519 {
                 r: EccR::from_be_bytes([0; 32]),
                 s: EccS::from_be_bytes([0; 32]),
-                flags: 0,
-                counter: 0,
             },
         );
         signer.job_started(signed.clone());
