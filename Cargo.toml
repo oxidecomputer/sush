@@ -82,6 +82,9 @@ webbrowser = "1"
 x509-cert = { version = "0.2", features = ["pem", "std"] }
 xdg = "3"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sush_insecure_allow_bin_override)'] }
+
 # Every sprockets handshake verifies P-384 attestation cert chains, and every
 # gossip link stream is a handshake. The RustCrypto stack is ~100ms per verify
 # unoptimized, which makes the sprockets-backed tests crawl, so optimize the

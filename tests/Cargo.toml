@@ -7,6 +7,9 @@ license = "MPL-2.0"
 repository = "https://github.com/oxidecomputer/sush"
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 bytes.workspace = true
 camino.workspace = true
