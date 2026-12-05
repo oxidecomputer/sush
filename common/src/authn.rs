@@ -139,11 +139,9 @@ impl RequestKey {
             signature: Some(RequestSignature {
                 nonce,
                 seq: request.seq,
-                signature: EncodedSignature {
+                signature: EncodedSignature::Ed25519 {
                     r: EccR::from_be_bytes(*signature.r_bytes()),
                     s: EccS::from_be_bytes(*signature.s_bytes()),
-                    flags: 0,
-                    counter: 0,
                 },
             }),
         }
@@ -167,7 +165,9 @@ impl RequestVerifier {
         if request.seq != proof.seq {
             return Err(AuthnError::InvalidSignature);
         }
-        let EncodedSignature { r, s, .. } = &proof.signature;
+        let EncodedSignature::Ed25519 { r, s } = &proof.signature else {
+            return Err(AuthnError::InvalidSignature);
+        };
         let signature = Ed25519Signature::from_components(r.to_be_bytes(), s.to_be_bytes());
 
         let key =
@@ -264,10 +264,11 @@ impl fmt::Display for BoundCredentials {
         if let Some(RequestSignature {
             nonce,
             seq,
-            signature: EncodedSignature { r, s, .. },
+            signature,
         }) = signature
         {
-            write!(f, ", nonce={nonce}, seq={seq}, r={r}, s={s}")?;
+            let signature = signature.format_auth_params();
+            write!(f, ", nonce={nonce}, seq={seq}, {signature}")?;
         }
         Ok(())
     }
@@ -279,16 +280,11 @@ impl FromStr for BoundCredentials {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let mut params = AuthnParams::from_str(s)?;
         let key_id = params.parse("key-id")?;
-        let signature = if ["nonce", "seq", "r", "s"].iter().any(|p| params.has(p)) {
+        let signature = if ["nonce", "seq", "alg"].iter().any(|p| params.has(p)) {
             Some(RequestSignature {
                 nonce: params.parse("nonce")?,
                 seq: params.parse("seq")?,
-                signature: EncodedSignature {
-                    r: params.parse("r")?,
-                    s: params.parse("s")?,
-                    flags: 0,
-                    counter: 0,
-                },
+                signature: EncodedSignature::from_auth_params(&mut params)?,
             })
         } else {
             None
@@ -470,19 +466,12 @@ impl fmt::Display for Credentials {
             cnonce,
             key_id,
             epk,
-            signature:
-                EncodedSignature {
-                    r,
-                    s,
-                    flags,
-                    counter,
-                },
+            signature,
         } = self;
+        let sig = signature.format_auth_params();
         write!(
             f,
-            "{AUTHN_SCHEME} \
-             nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, \
-             r={r}, s={s}, flags={flags}, counter={counter}",
+            "{AUTHN_SCHEME} nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, {sig}"
         )
     }
 }
@@ -498,12 +487,7 @@ impl FromStr for Credentials {
             cnonce: params.parse("cnonce")?,
             key_id: params.parse("key-id")?,
             epk: params.parse("epk")?,
-            signature: EncodedSignature {
-                r: params.parse("r")?,
-                s: params.parse("s")?,
-                flags: params.parse("flags")?,
-                counter: params.parse("counter")?,
-            },
+            signature: EncodedSignature::from_auth_params(&mut params)?,
         };
         params.finished()?;
         Ok(creds)
@@ -541,7 +525,7 @@ impl Identity {
 
 /// Helper for parsing `WWW-Authenticate` and `Authorization` headers
 /// comprised of a scheme and parameter name/value pairs.
-struct AuthnParams(HashMap<String, String>);
+pub(crate) struct AuthnParams(HashMap<String, String>);
 
 impl AuthnParams {
     /// Consume and cast one parameter.
@@ -553,7 +537,7 @@ impl AuthnParams {
     }
 
     /// Consume and parse one parameter.
-    fn parse<T: FromStr>(&mut self, param: &'static str) -> Result<T, AuthnError> {
+    pub(crate) fn parse<T: FromStr>(&mut self, param: &'static str) -> Result<T, AuthnError> {
         self.get::<String>(param)?
             .parse()
             .map_err(|_| AuthnError::InvalidParam)
@@ -712,16 +696,13 @@ mod test {
             let signed = signer.sign(response).await.unwrap();
             let verified = signed.verify_with_cert(signer.cert()).unwrap();
             let credentials = Credentials::new(verified);
-            let EncodedSignature {
-                r,
-                s,
-                flags,
-                counter,
-            } = &signature;
+            let EncodedSignature::Ed25519 { r, s } = &signature else {
+                panic!("different signature algorithm");
+            };
             assert_eq!(
                 credentials.to_string(),
                 format!(
-                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, r={r}, s={s}, flags={flags}, counter={counter}"
+                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, alg=ed25519, r={r}, s={s}"
                 )
             );
             assert_eq!(
@@ -866,21 +847,21 @@ mod test {
         let epk = RequestKey::new().verifier();
         assert!(matches!(
             Credentials::from_str(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk=plugh,r=burger,s=burst,flags=0,counter=0"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk=plugh,alg=sk-ed25519,r=burger,s=burst,flags=0,counter=0"
             )
             .unwrap_err(),
             AuthnError::InvalidParam
         ));
         assert!(matches!(
             Credentials::from_str(&format!(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},r=burger,s=burst,flags=0,counter=foo"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},alg=sk-ed25519,r=burger,s=burst,flags=0,counter=foo"
             ))
             .unwrap_err(),
             AuthnError::InvalidParam
         ));
         assert!(matches!(
             Credentials::from_str(&format!(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},r=burger,s=burst,flags=0,counter=0,foo=bar"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},alg=sk-ed25519,r=burger,s=burst,flags=0,counter=0,foo=bar"
             ))
             .unwrap_err(),
             AuthnError::TooManyParams

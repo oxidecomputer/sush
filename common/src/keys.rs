@@ -45,6 +45,7 @@ use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfo};
 use x509_cert::time::Validity;
 use x509_cert::{Certificate, TbsCertificate, Version};
 
+use crate::authn::{AuthnError, AuthnParams};
 use crate::codephrases::InvalidCodephrase;
 use crate::hash::{Hasher, hash};
 
@@ -215,104 +216,119 @@ codephrase_newtype! {
 }
 
 /// Code phrase encoded signature.
-///
-/// The decoded phrases `r` and `s` together comprise a signature
-/// _(r, s)_ over a 256 bit elliptic curve.
-///
-/// The `flags` and `counter` parameters are for the [`SK-*` family of SSH
-/// public keys](https://cvsweb.openbsd.org/src/usr.bin/ssh/PROTOCOL.u2f?annotate=HEAD).
-/// They should be set to 0 for other key types.
 #[derive(
     Clone, Debug, Deserialize, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
 )]
-pub struct EncodedSignature {
-    pub r: EccR,
-    pub s: EccS,
-
-    #[serde(default, skip_serializing_if = "is_zero_flags")]
-    pub flags: u8,
-    #[serde(default, skip_serializing_if = "is_zero_counter")]
-    pub counter: u32,
-}
-
-fn is_zero_flags(flags: &u8) -> bool {
-    *flags == 0
-}
-
-fn is_zero_counter(counter: &u32) -> bool {
-    *counter == 0
+#[serde(rename_all = "kebab-case")]
+pub enum EncodedSignature {
+    P256 {
+        r: EccR,
+        s: EccS,
+    },
+    Ed25519 {
+        r: EccR,
+        s: EccS,
+    },
+    SkP256 {
+        r: EccR,
+        s: EccS,
+        flags: u8,
+        counter: u32,
+    },
+    SkEd25519 {
+        r: EccR,
+        s: EccS,
+        flags: u8,
+        counter: u32,
+    },
 }
 
 impl EncodedSignature {
-    fn decode_with_cert(
-        &self,
-        signature_algorithm: &AlgorithmIdentifierOwned,
-    ) -> Result<Signature, KeyError> {
-        // Currently assumes all (r, s) values are 256 bits.
-        // If we introduce longer signature variants later,
-        // this code will need to change slightly.
-        let Self {
-            r,
-            s,
-            flags: _,
-            counter: _,
-        } = self;
-        let r = r.to_be_bytes();
-        let s = s.to_be_bytes();
-        match signature_algorithm {
-            AlgorithmIdentifierOwned {
-                oid: ECDSA_WITH_SHA_256,
-                parameters: None,
-            } => Ok(Signature::EcdsaSha256(ecdsa::Signature::from_scalars(
-                r, s,
-            )?)),
-            AlgorithmIdentifierOwned {
-                oid: ID_ED_25519,
-                parameters: None,
-            } => Ok(Signature::Ed25519(Ed25519Signature::from_components(r, s))),
-            _ => Err(KeyError::InvalidPublicKeyAlgorithm),
-        }
-    }
-
-    fn decode_with_ssh_public_key(&self, algorithm: SshAlgorithm) -> Result<Signature, KeyError> {
-        use EcdsaCurve::*;
-        use SshAlgorithm::*;
-        let Self {
-            r,
-            s,
-            flags,
-            counter,
-        } = self;
-        let r = r.to_be_bytes();
-        let s = s.to_be_bytes();
-        match algorithm {
-            Ecdsa { curve: NistP256 } => Ok(Signature::EcdsaSha256(
-                ecdsa::Signature::from_scalars(r, s)?,
+    fn decode(&self) -> Result<Signature, KeyError> {
+        match self {
+            EncodedSignature::P256 { r, s } => Ok(Signature::EcdsaSha256(
+                ecdsa::Signature::from_scalars(r.to_be_bytes(), s.to_be_bytes())?,
             )),
-            Ed25519 => Ok(Signature::Ed25519(Ed25519Signature::from_components(r, s))),
-            SkEcdsaSha2NistP256 => {
+            EncodedSignature::Ed25519 { r, s } => Ok(Signature::Ed25519(
+                Ed25519Signature::from_components(r.to_be_bytes(), s.to_be_bytes()),
+            )),
+            EncodedSignature::SkP256 {
+                r,
+                s,
+                flags,
+                counter,
+            } => {
                 let mut bytes = BytesMut::new();
-                put_mpint(&mut bytes, r)?;
-                put_mpint(&mut bytes, s)?;
+                put_mpint(&mut bytes, r.to_be_bytes())?;
+                put_mpint(&mut bytes, s.to_be_bytes())?;
                 bytes.put_u8(*flags);
                 bytes.put_u32(*counter);
                 Ok(Signature::SkEcdsaSha256(SshSignature::new(
-                    algorithm,
+                    SshAlgorithm::SkEcdsaSha2NistP256,
                     bytes.freeze(),
                 )?))
             }
-            SkEd25519 => {
+            EncodedSignature::SkEd25519 {
+                r,
+                s,
+                flags,
+                counter,
+            } => {
                 let mut bytes = BytesMut::new();
-                bytes.extend(r);
-                bytes.extend(s);
+                bytes.extend(r.to_be_bytes());
+                bytes.extend(s.to_be_bytes());
                 bytes.put_u8(*flags);
                 bytes.put_u32(*counter);
                 Ok(Signature::SkEd25519(SshSignature::new(
-                    algorithm,
+                    SshAlgorithm::SkEd25519,
                     bytes.freeze(),
                 )?))
             }
-            _ => Err(KeyError::InvalidPublicKeyAlgorithm),
+        }
+    }
+
+    pub(crate) fn from_auth_params(params: &mut AuthnParams) -> Result<Self, AuthnError> {
+        match params.parse::<String>("alg")?.as_str() {
+            "p256" => Ok(EncodedSignature::P256 {
+                r: params.parse("r")?,
+                s: params.parse("s")?,
+            }),
+            "ed25519" => Ok(EncodedSignature::Ed25519 {
+                r: params.parse("r")?,
+                s: params.parse("s")?,
+            }),
+            "sk-p256" => Ok(EncodedSignature::SkP256 {
+                r: params.parse("r")?,
+                s: params.parse("s")?,
+                flags: params.parse("flags")?,
+                counter: params.parse("counter")?,
+            }),
+            "sk-ed25519" => Ok(EncodedSignature::SkEd25519 {
+                r: params.parse("r")?,
+                s: params.parse("s")?,
+                flags: params.parse("flags")?,
+                counter: params.parse("counter")?,
+            }),
+            _ => Err(AuthnError::InvalidParam),
+        }
+    }
+
+    pub(crate) fn format_auth_params(&self) -> String {
+        match self {
+            EncodedSignature::P256 { r, s } => format!("alg=p256, r={r}, s={s}"),
+            EncodedSignature::Ed25519 { r, s } => format!("alg=ed25519, r={r}, s={s}"),
+            EncodedSignature::SkP256 {
+                r,
+                s,
+                flags,
+                counter,
+            } => format!("alg=sk-p256, r={r}, s={s}, flags={flags}, counter={counter}"),
+            EncodedSignature::SkEd25519 {
+                r,
+                s,
+                flags,
+                counter,
+            } => format!("alg=sk-ed25519, r={r}, s={s}, flags={flags}, counter={counter}"),
         }
     }
 }
@@ -339,17 +355,13 @@ impl Signature {
 
     pub fn encode(&self) -> Result<EncodedSignature, KeyError> {
         match self {
-            Self::EcdsaSha256(signature) => Ok(EncodedSignature {
+            Self::EcdsaSha256(signature) => Ok(EncodedSignature::P256 {
                 r: EccR::from_be_bytes(signature.r().to_bytes().into()),
                 s: EccS::from_be_bytes(signature.s().to_bytes().into()),
-                flags: 0,
-                counter: 0,
             }),
-            Self::Ed25519(signature) => Ok(EncodedSignature {
+            Self::Ed25519(signature) => Ok(EncodedSignature::Ed25519 {
                 r: EccR::from_be_bytes(*signature.r_bytes()),
                 s: EccS::from_be_bytes(*signature.s_bytes()),
-                flags: 0,
-                counter: 0,
             }),
             Self::SkEcdsaSha256(signature) => {
                 let (signature, flags, counter) = sk_split(signature.as_bytes())?;
@@ -357,7 +369,7 @@ impl Signature {
                 let r = get_mpint(&mut signature)?;
                 let s = get_mpint(&mut signature)?;
                 let e = || KeyError::InvalidSignatureEncoding;
-                Ok(EncodedSignature {
+                Ok(EncodedSignature::SkP256 {
                     r: EccR::from_be_bytes(u256_be(r.as_positive_bytes().ok_or_else(e)?)?),
                     s: EccS::from_be_bytes(u256_be(s.as_positive_bytes().ok_or_else(e)?)?),
                     flags,
@@ -367,7 +379,7 @@ impl Signature {
             Self::SkEd25519(signature) => {
                 let (signature, flags, counter) = sk_split(signature.as_bytes())?;
                 let signature = Ed25519Signature::from_slice(signature)?;
-                Ok(EncodedSignature {
+                Ok(EncodedSignature::SkEd25519 {
                     r: EccR::from_be_bytes(*signature.r_bytes()),
                     s: EccS::from_be_bytes(*signature.s_bytes()),
                     flags,
@@ -617,7 +629,7 @@ impl<T: ToBeSigned> Signed<T> {
         public_key: &SshPublicKey,
     ) -> Result<Verified<T>, KeyError> {
         self.signature
-            .decode_with_ssh_public_key(public_key.algorithm())?
+            .decode()?
             .verify_with_ssh_public_key(&self.to_be_signed(), public_key)?;
         Ok(Verified {
             signed: self,
@@ -630,7 +642,7 @@ impl<T: ToBeSigned> Signed<T> {
     pub fn verify_with_cert(self, cert: &Certificate) -> Result<Verified<T>, KeyError> {
         let spki = &cert.tbs_certificate.subject_public_key_info;
         self.signature
-            .decode_with_cert(&Self::signature_algorithm_from_spki(&spki.algorithm)?)?
+            .decode()?
             .verify_with_spki(&self.to_be_signed(), spki)?;
         Ok(Verified {
             signed: self,
@@ -1014,7 +1026,7 @@ impl EphemeralKey {
             .await
             .map_err(KeyError::signer)?
             .signature
-            .decode_with_cert(&signature_algorithm)?
+            .decode()?
             .to_bit_string()?;
         Ok(Certificate {
             tbs_certificate,
@@ -1198,9 +1210,9 @@ mod test {
             let signature = signed.signature();
             assert!(signatures.insert(signature.clone()), "duplicate signature");
             let signature_string = serde_json::to_string(&signature).unwrap();
-            assert!(signature_string.starts_with("{\"r\":\""));
+            assert!(signature_string.starts_with("{\"p256\":{\"r\":\""));
             assert!(signature_string.contains("\"s\":\""));
-            assert!(signature_string.ends_with("\"}"));
+            assert!(signature_string.ends_with("\"}}"));
             assert_eq!(
                 serde_json::from_str::<EncodedSignature>(&signature_string).unwrap(),
                 *signature
