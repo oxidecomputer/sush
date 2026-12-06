@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Oxide Support Shell",
-    "version": "0.1.0"
+    "version": "3.0.0"
   },
   "paths": {
     "/certs/{key_id}": {
@@ -51,8 +51,7 @@
     },
     "/iam": {
       "get": {
-        "summary": "List cached identities.",
-        "description": "May include duplicate identities with different nonces.",
+        "summary": "Return the caller's identity.",
         "operationId": "identities",
         "parameters": [
           {
@@ -181,13 +180,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Array_of_Map_of_JobStatus",
+                  "title": "Array_of_JobRecord",
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "$ref": "#/components/schemas/JobStatus"
-                    }
+                    "$ref": "#/components/schemas/JobRecord"
                   }
                 }
               }
@@ -495,11 +491,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Map_of_JobStatus",
-                  "type": "object",
-                  "additionalProperties": {
-                    "$ref": "#/components/schemas/JobStatus"
-                  }
+                  "$ref": "#/components/schemas/JobRecord"
                 }
               }
             }
@@ -567,8 +559,8 @@
     },
     "/server-nonce": {
       "get": {
-        "summary": "Get a fresh server nonce for the session ceremony.",
-        "description": "The client mixes its own nonce with this one to form the sush nonce it submits to the signer. Fetching replaces the previous server nonce, so only the latest ceremony can complete.",
+        "summary": "Get this server's nonce for the session ceremony.",
+        "description": "The client mixes its own nonce with this one to form the sush nonce it submits to the signer. Each identity gets its own nonce, which stays the same until the next session starts.",
         "operationId": "server_nonce",
         "parameters": [
           {
@@ -600,9 +592,10 @@
         }
       }
     },
-    "/sessions": {
+    "/session": {
       "get": {
         "summary": "Get the current session from this server's point of view.",
+        "description": "Full information about a session (who started it, its last job, etc) is available only to the identity that started it and identities to whom they have granted access.",
         "operationId": "session",
         "parameters": [
           {
@@ -620,7 +613,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Session"
+                  "$ref": "#/components/schemas/SessionView"
                 }
               }
             }
@@ -636,9 +629,9 @@
     },
     "/sessions/{session_id}/allow/{key_id}": {
       "post": {
-        "summary": "Grant a key attach access to this session's interactive jobs.",
-        "description": "Only the key that started the session may grant access.",
-        "operationId": "session_allow_attach",
+        "summary": "Grant an identity access to a session.",
+        "description": "Only the identity that started the session may grant access.",
+        "operationId": "session_allow",
         "parameters": [
           {
             "in": "header",
@@ -688,9 +681,9 @@
     },
     "/sessions/{session_id}/deny/{key_id}": {
       "post": {
-        "summary": "Withdraw a key's attach access.",
-        "description": "Only the key that started the session may withdraw access. Already-attached connections keep the access they attached with.",
-        "operationId": "session_deny_attach",
+        "summary": "Withdraw access to a session.",
+        "description": "Only the identity that started the session may withdraw access. Already attached connections are not affected.",
+        "operationId": "session_deny",
         "parameters": [
           {
             "in": "header",
@@ -1161,6 +1154,31 @@
         "enum": [
           "stdout",
           "stderr"
+        ]
+      },
+      "JobRecord": {
+        "description": "What's known about a job.",
+        "type": "object",
+        "properties": {
+          "request": {
+            "nullable": true,
+            "description": "The signed job request, or `None` if it is unknown (e.g., the job was skipped).",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Signed_for_JobStartRequest"
+              }
+            ]
+          },
+          "status": {
+            "description": "The fate of the job, as much as is known via gossip.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JobStatus"
+            }
+          }
+        },
+        "required": [
+          "status"
         ]
       },
       "JobStartRequest": {
@@ -1644,6 +1662,35 @@
           "client_nonce",
           "seq",
           "signer_nonce"
+        ]
+      },
+      "SessionView": {
+        "description": "A possibly-restricted view of a session.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "$ref": "#/components/schemas/Session"
+              }
+            },
+            "required": [
+              "visible"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "hidden": {
+                "$ref": "#/components/schemas/SessionId"
+              }
+            },
+            "required": [
+              "hidden"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "Signed_for_JobStartRequest": {
