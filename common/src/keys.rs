@@ -369,27 +369,6 @@ impl<T: ToBeSigned> Signed<T, SignedWithX509> {
             verified_by: KeyId::try_from(cert)?,
         })
     }
-
-    /// Derive a signature algorithm from the subject public key algorithm.
-    /// This mapping must be one-to-one.
-    pub fn signature_algorithm_from_spki(
-        algorithm_id: &AlgorithmIdentifierOwned,
-    ) -> Result<AlgorithmIdentifierOwned, KeyError> {
-        match algorithm_id {
-            AlgorithmIdentifierOwned {
-                oid: ID_ED_25519,
-                parameters: None,
-            } => Ok(algorithm_id.to_owned()),
-            AlgorithmIdentifierOwned {
-                oid: ID_EC_PUBLIC_KEY,
-                parameters: Some(parameters),
-            } if *parameters == (&SECP_256_R_1).into() => Ok(AlgorithmIdentifierOwned {
-                oid: ECDSA_WITH_SHA_256,
-                parameters: None,
-            }),
-            _ => Err(KeyError::InvalidPublicKeyAlgorithm),
-        }
-    }
 }
 
 impl<T: ToBeSigned> Signed<T, SignedWithSsh> {
