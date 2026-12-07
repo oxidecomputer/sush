@@ -37,6 +37,7 @@ use sush_common::jobs::{
     SessionSeq, SessionSignerNonce, SessionSushNonce, VerifiedJob,
 };
 use sush_common::keys::{EphemeralKey, KeyId, KeyType, Signer, pem_cert_chain};
+use sush_common::ssh_keys::SshEphemeralSigner;
 use sush_common::targets::{Cubbies, Target};
 use sush_server::executor::PathIsolation;
 use sush_server::gossip::ConnectedBaseboards;
@@ -224,11 +225,6 @@ pub fn crafted_proxy_pems(
     (key_path, chain_path)
 }
 
-/// Return the key ID to claim on a request from `key`.
-pub fn requester(key: &EphemeralKey) -> KeyId {
-    key.ssh_public_key().key_id().unwrap()
-}
-
 pub async fn manager_and_test_root(
     log: Logger,
 ) -> (JobManager, EphemeralKey, TempDir, CancellationToken) {
@@ -367,7 +363,7 @@ pub async fn null_gossip() -> GossipNetwork {
 pub async fn authz<E>(
     client: &Client,
     response: ResponseValue<E>,
-    key: &mut EphemeralKey,
+    key: &SshEphemeralSigner,
 ) -> (Identity, Authz) {
     let challenge = response
         .headers()
@@ -377,15 +373,14 @@ pub async fn authz<E>(
         .expect("invalid WWW-Authenticate header")
         .parse::<Challenge>()
         .expect("malformed WWW-Authenticate header");
+
+    let public_key = key.public_key();
+
     let request_key = RequestKey::new();
     let response = ChallengeResponse::new(challenge, request_key.verifier());
-    let signed = key.sign(response).await.unwrap();
-    let verified = signed
-        .verify_with_ssh_public_key(&key.ssh_public_key())
-        .unwrap();
-    let mut credentials = Credentials::new(verified);
-    let public_key = key.ssh_public_key();
-    credentials.key_id = public_key.key_id().unwrap(); // override cert key ID
+    let signed = key.sign(response).unwrap();
+    let verified = signed.verify_with_ssh_public_key(&public_key).unwrap();
+    let credentials = Credentials::new(verified);
     let identity = client
         .iam()
         .authorization(credentials.to_string())

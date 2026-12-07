@@ -11,6 +11,7 @@ pub mod hash;
 pub mod interactive;
 pub mod jobs;
 pub mod keys;
+pub mod ssh_keys;
 pub mod targets;
 pub mod version;
 pub mod wire;

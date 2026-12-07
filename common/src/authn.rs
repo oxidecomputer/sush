@@ -41,9 +41,10 @@ use thiserror::Error;
 use crate::codephrase_newtype;
 use crate::codephrases::InvalidCodephrase;
 use crate::keys::{
-    EccR, EccS, EncodedSignature, KeyError, KeyId, Signed, SshPublicKey, ToBeSigned,
+    EccR, EccS, EncodedSignature, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned,
     ToBeSignedFields, Verified,
 };
+use crate::ssh_keys::{EncodedSshSignature, SshPublicKey};
 
 /// The name of our custom HTTP authentication scheme.
 pub const AUTHN_SCHEME: &str = "Sush";
@@ -426,13 +427,13 @@ pub struct Credentials {
 
     /// Signature over `nonce`, `cnonce`, and `epk` by the private key
     /// of the purported identity.
-    pub signature: EncodedSignature,
+    pub signature: EncodedSshSignature,
 }
 
 impl Credentials {
     /// The client must verify its own response before sending it
     /// to the server.
-    pub fn new(verified: Verified<ChallengeResponse>) -> Self {
+    pub fn new(verified: Verified<ChallengeResponse, SignedWithSsh>) -> Self {
         let signature = verified.signature().to_owned();
         let key_id = verified.key_id().to_owned();
         let ChallengeResponse { nonce, cnonce, epk } = verified.into_payload();
@@ -447,7 +448,7 @@ impl Credentials {
 
     /// The server will parse the client's credentials and then use this
     /// method to begin verification.
-    pub fn into_challenge_response(self) -> Signed<ChallengeResponse> {
+    pub fn into_challenge_response(self) -> Signed<ChallengeResponse, SignedWithSsh> {
         let Self {
             nonce,
             cnonce,
@@ -487,7 +488,7 @@ impl FromStr for Credentials {
             cnonce: params.parse("cnonce")?,
             key_id: params.parse("key-id")?,
             epk: params.parse("epk")?,
-            signature: EncodedSignature::from_auth_params(&mut params)?,
+            signature: EncodedSshSignature::from_auth_params(&mut params)?,
         };
         params.finished()?;
         Ok(creds)
@@ -506,7 +507,7 @@ pub struct Identity {
 impl Identity {
     pub fn new(
         public_key: SshPublicKey,
-        response: Verified<ChallengeResponse>,
+        response: Verified<ChallengeResponse, SignedWithSsh>,
         time_authenticated: DateTime<Utc>,
     ) -> Result<Self, KeyError> {
         let key_id = public_key.key_id()?;
@@ -615,14 +616,9 @@ pub enum AuthnError {
 mod test {
     use std::env;
     use std::fs::{read_to_string, write};
-    use std::time::Duration;
-
-    use x509_cert::name::Name;
-    use x509_cert::time::Validity;
-
-    use crate::keys::{EphemeralKey, KeyType, Signer as _};
 
     use super::*;
+    use crate::ssh_keys::SshEphemeralSigner;
 
     /// The client signs a `ChallengeResponse` and the server rebuilds it
     /// to verify the signature. The client and server must therefore
@@ -668,13 +664,9 @@ mod test {
 
     #[tokio::test]
     async fn challenge_response() {
-        let name = "CN=Ephemeral Authenticator,O=Oxide Computer Company,C=US"
-            .parse::<Name>()
-            .unwrap();
-        let validity = Validity::from_now(Duration::from_secs(60)).unwrap();
-        let mut signer = EphemeralKey::new_root(KeyType::Ed25519, name, validity).unwrap();
+        let signer = SshEphemeralSigner::new();
         for _ in 0..10 {
-            let key_id = signer.key_id().clone();
+            let key_id = signer.key_id().unwrap();
             let nonce = Nonce::random();
             let challenge = Challenge::new(nonce.clone());
             let www_authenticate = challenge.to_string();
@@ -687,22 +679,24 @@ mod test {
             let cnonce = response.cnonce.clone();
             let tbs = response.to_be_signed();
             assert_eq!(tbs.len(), 32);
-            let signed = signer.sign(tbs.clone()).await.unwrap();
+            let signed = signer.sign(tbs.clone()).unwrap();
             let signature = signed.signature().clone();
-            let verified = signed.verify_with_cert(signer.cert()).unwrap();
+            let verified = signed
+                .verify_with_ssh_public_key(&signer.public_key())
+                .unwrap();
             assert_eq!(verified.key_id(), &key_id);
             assert_eq!(verified.into_payload(), tbs);
 
-            let signed = signer.sign(response).await.unwrap();
-            let verified = signed.verify_with_cert(signer.cert()).unwrap();
+            let signed = signer.sign(response).unwrap();
+            let verified = signed
+                .verify_with_ssh_public_key(&signer.public_key())
+                .unwrap();
             let credentials = Credentials::new(verified);
-            let EncodedSignature::Ed25519 { r, s } = &signature else {
-                panic!("different signature algorithm");
-            };
             assert_eq!(
                 credentials.to_string(),
                 format!(
-                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, alg=ed25519, r={r}, s={s}"
+                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, {}",
+                    signature.format_auth_params(),
                 )
             );
             assert_eq!(

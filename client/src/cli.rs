@@ -36,7 +36,8 @@ use sush_common::jobs::{
     Session, SessionClientNonce, SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce,
     SignedJob, job_status_to_json_map,
 };
-use sush_common::keys::{KeyId, Signature, SshPublicKey};
+use sush_common::keys::{KeyId, Signature};
+use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::{MAX_CUBBY, SledHealth, SledId, SledVersion, Target};
 use sush_common::version::VersionInfo;
 

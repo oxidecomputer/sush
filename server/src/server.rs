@@ -29,7 +29,8 @@ use sush_api::{
 };
 use sush_common::authn::{Authn, Identity};
 use sush_common::jobs::{JobRecord, SessionServerNonce, SessionView, SignedJob};
-use sush_common::keys::{KeyId, SshPublicKey, pem_cert_chain};
+use sush_common::keys::{KeyId, pem_cert_chain};
+use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::{SledVersion, Target};
 use sush_common::version::VersionInfo;
 

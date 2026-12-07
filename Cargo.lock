@@ -5712,6 +5712,7 @@ dependencies = [
  "slog-term",
  "sprockets-tls",
  "sprockets-tls-test-utils",
+ "ssh-key",
  "sush-api",
  "sush-client",
  "sush-common",
