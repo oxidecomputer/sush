@@ -32,6 +32,7 @@ slog.workspace = true
 slog-term.workspace = true
 sprockets-tls.workspace = true
 sprockets-tls-test-utils.workspace = true
+ssh-key.workspace = true
 sush-api = { path = "../api" }
 sush-client = { path = "../client" }
 sush-common = { path = "../common" }

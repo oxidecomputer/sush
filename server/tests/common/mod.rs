@@ -26,7 +26,7 @@ use sprockets_tls_test_utils::{
 };
 use sush_common::codephrases::{Codephrase, Codephrase88};
 use sush_common::jobs::{BaseboardId, JobId, JobMode, JobStartRequest, SessionId, SignedJob};
-use sush_common::keys::{EphemeralKey, KeyId, KeyType, Signer as _};
+use sush_common::keys::{EphemeralKey, KeyType, Signer as _};
 use sush_common::targets::Target;
 use sush_server::gossip::GossipConfig;
 use sush_server::sprockets::{CorpusSource, platform_id_to_baseboard_id};
@@ -139,11 +139,6 @@ pub fn ephemeral_root() -> EphemeralKey {
         Validity::from_now(Duration::from_secs(600)).unwrap(),
     )
     .unwrap()
-}
-
-/// Return the key ID to claim on a request from `key`.
-pub fn requester(key: &EphemeralKey) -> KeyId {
-    key.ssh_public_key().key_id().unwrap()
 }
 
 /// Sign a batch job request with `root`.

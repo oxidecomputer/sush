@@ -4,17 +4,16 @@
 
 //! Key, signature, and certificate management.
 //!
-//! Authority to run a job comes from its signature alone. Client
-//! authentication proves possession of an SSH key for attribution.
-//! The key carries no meaning beyond what the deployment assigns it.
+//! Authority to run a job comes from its signature alone. The key carries no meaning beyond what
+//! the deployment assigns it.
 
-// Handle raw SSH public keys, algorithms, and signatures.
+// Handle raw public keys, algorithms, and signatures.
 #![allow(clippy::disallowed_types)]
 
-use std::fmt;
+use std::fmt::{self, Debug};
+use std::marker::PhantomData;
 use std::ops::Deref;
 
-use bytes::{Buf as _, BufMut as _, BytesMut};
 use ed25519_dalek::{
     Signature as Ed25519Signature, Signer as _, SigningKey as Ed25519SigningKey,
     VerifyingKey as Ed25519VerifyingKey,
@@ -23,14 +22,10 @@ use p256::pkcs8::{self, EncodePrivateKey as _};
 use p256::{SecretKey as P256SecretKey, ecdsa};
 use rand::RngCore as _;
 use rand_core::OsRng;
-use schemars::schema::Schema;
-use schemars::{JsonSchema, SchemaGenerator};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use signature::Verifier;
-use ssh_key::{
-    Algorithm as SshAlgorithm, EcdsaCurve, Error as SshKeyError, HashAlg, Mpint,
-    Signature as SshSignature,
-};
+use ssh_key::Error as SshKeyError;
 use thiserror::Error;
 use x509_cert::der::Encode as _;
 use x509_cert::der::asn1::{Any, BitString, OctetString};
@@ -48,6 +43,7 @@ use x509_cert::{Certificate, TbsCertificate, Version};
 use crate::authn::{AuthnError, AuthnParams};
 use crate::codephrases::InvalidCodephrase;
 use crate::hash::{Hasher, hash};
+use crate::ssh_keys::{EncodedSshSignature, SshPublicKey};
 
 codephrase_newtype! {
     /// SHA-256 of a certificate subject or an identity public key,
@@ -86,98 +82,6 @@ impl TryFrom<&ssh_key::PublicKey> for KeyId {
     fn try_from(public_key: &ssh_key::PublicKey) -> Result<Self, Self::Error> {
         let hash = hash(&public_key.to_bytes()?);
         Ok(KeyId::from_hash(hash))
-    }
-}
-
-/// A (de)serializable wrapper around [`ssh_key::PublicKey`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SshPublicKey(ssh_key::PublicKey);
-
-/// The OpenSSH string in every format: [`ssh_key`]'s own serde drops
-/// the comment in binary formats.
-impl Serialize for SshPublicKey {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error as _;
-        serializer.serialize_str(&self.0.to_openssh().map_err(S::Error::custom)?)
-    }
-}
-
-impl<'de> Deserialize<'de> for SshPublicKey {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error as _;
-        let openssh = <String as Deserialize>::deserialize(deserializer)?;
-        ssh_key::PublicKey::from_openssh(&openssh)
-            .map(Self)
-            .map_err(D::Error::custom)
-    }
-}
-
-impl SshPublicKey {
-    pub fn to_openssh(&self) -> Result<String, KeyError> {
-        Ok(self.0.to_openssh()?)
-    }
-
-    pub fn from_openssh(openssh: &str) -> Result<Self, KeyError> {
-        Ok(Self(ssh_key::PublicKey::from_openssh(openssh)?))
-    }
-
-    pub fn key_id(&self) -> Result<KeyId, KeyError> {
-        KeyId::try_from(&self.0)
-    }
-
-    pub fn is_acceptable_algorithm(&self) -> bool {
-        use EcdsaCurve::*;
-        use SshAlgorithm::*;
-        matches!(
-            self.algorithm(),
-            Ecdsa { curve: NistP256 } | Ed25519 | SkEcdsaSha2NistP256 | SkEd25519
-        )
-    }
-
-    pub fn is_sk_algorithm(&self) -> bool {
-        use SshAlgorithm::*;
-        matches!(self.algorithm(), SkEcdsaSha2NistP256 | SkEd25519)
-    }
-
-    /// The OpenSSH `SHA256:...` fingerprint.
-    pub fn fingerprint(&self) -> String {
-        self.0.fingerprint(HashAlg::Sha256).to_string()
-    }
-
-    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), KeyError> {
-        signature.verify_with_ssh_public_key(message, self)
-    }
-
-    pub fn into_inner(self) -> ssh_key::PublicKey {
-        self.0
-    }
-}
-
-impl From<ssh_key::PublicKey> for SshPublicKey {
-    fn from(key: ssh_key::PublicKey) -> Self {
-        Self(key)
-    }
-}
-
-impl Deref for SshPublicKey {
-    type Target = ssh_key::PublicKey;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl JsonSchema for SshPublicKey {
-    fn schema_name() -> String {
-        <String as JsonSchema>::schema_name()
-    }
-
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        <String as JsonSchema>::json_schema(generator)
-    }
-
-    fn is_referenceable() -> bool {
-        <String as JsonSchema>::is_referenceable()
     }
 }
 
@@ -221,26 +125,8 @@ codephrase_newtype! {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum EncodedSignature {
-    P256 {
-        r: EccR,
-        s: EccS,
-    },
-    Ed25519 {
-        r: EccR,
-        s: EccS,
-    },
-    SkP256 {
-        r: EccR,
-        s: EccS,
-        flags: u8,
-        counter: u32,
-    },
-    SkEd25519 {
-        r: EccR,
-        s: EccS,
-        flags: u8,
-        counter: u32,
-    },
+    P256 { r: EccR, s: EccS },
+    Ed25519 { r: EccR, s: EccS },
 }
 
 impl EncodedSignature {
@@ -252,38 +138,6 @@ impl EncodedSignature {
             EncodedSignature::Ed25519 { r, s } => Ok(Signature::Ed25519(
                 Ed25519Signature::from_components(r.to_be_bytes(), s.to_be_bytes()),
             )),
-            EncodedSignature::SkP256 {
-                r,
-                s,
-                flags,
-                counter,
-            } => {
-                let mut bytes = BytesMut::new();
-                put_mpint(&mut bytes, r.to_be_bytes())?;
-                put_mpint(&mut bytes, s.to_be_bytes())?;
-                bytes.put_u8(*flags);
-                bytes.put_u32(*counter);
-                Ok(Signature::SkEcdsaSha256(SshSignature::new(
-                    SshAlgorithm::SkEcdsaSha2NistP256,
-                    bytes.freeze(),
-                )?))
-            }
-            EncodedSignature::SkEd25519 {
-                r,
-                s,
-                flags,
-                counter,
-            } => {
-                let mut bytes = BytesMut::new();
-                bytes.extend(r.to_be_bytes());
-                bytes.extend(s.to_be_bytes());
-                bytes.put_u8(*flags);
-                bytes.put_u32(*counter);
-                Ok(Signature::SkEd25519(SshSignature::new(
-                    SshAlgorithm::SkEd25519,
-                    bytes.freeze(),
-                )?))
-            }
         }
     }
 
@@ -297,18 +151,6 @@ impl EncodedSignature {
                 r: params.parse("r")?,
                 s: params.parse("s")?,
             }),
-            "sk-p256" => Ok(EncodedSignature::SkP256 {
-                r: params.parse("r")?,
-                s: params.parse("s")?,
-                flags: params.parse("flags")?,
-                counter: params.parse("counter")?,
-            }),
-            "sk-ed25519" => Ok(EncodedSignature::SkEd25519 {
-                r: params.parse("r")?,
-                s: params.parse("s")?,
-                flags: params.parse("flags")?,
-                counter: params.parse("counter")?,
-            }),
             _ => Err(AuthnError::InvalidParam),
         }
     }
@@ -317,18 +159,6 @@ impl EncodedSignature {
         match self {
             EncodedSignature::P256 { r, s } => format!("alg=p256, r={r}, s={s}"),
             EncodedSignature::Ed25519 { r, s } => format!("alg=ed25519, r={r}, s={s}"),
-            EncodedSignature::SkP256 {
-                r,
-                s,
-                flags,
-                counter,
-            } => format!("alg=sk-p256, r={r}, s={s}, flags={flags}, counter={counter}"),
-            EncodedSignature::SkEd25519 {
-                r,
-                s,
-                flags,
-                counter,
-            } => format!("alg=sk-ed25519, r={r}, s={s}, flags={flags}, counter={counter}"),
         }
     }
 }
@@ -338,8 +168,6 @@ impl EncodedSignature {
 pub enum Signature {
     EcdsaSha256(ecdsa::Signature),
     Ed25519(Ed25519Signature),
-    SkEcdsaSha256(SshSignature),
-    SkEd25519(SshSignature),
 }
 
 impl Signature {
@@ -349,7 +177,6 @@ impl Signature {
                 signature.to_der().to_bytes().as_ref(),
             )?),
             Self::Ed25519(signature) => Ok(BitString::from_bytes(signature.to_bytes().as_slice())?),
-            Self::SkEcdsaSha256(_) | Self::SkEd25519(_) => Err(KeyError::InvalidSignatureAlgorithm),
         }
     }
 
@@ -363,29 +190,6 @@ impl Signature {
                 r: EccR::from_be_bytes(*signature.r_bytes()),
                 s: EccS::from_be_bytes(*signature.s_bytes()),
             }),
-            Self::SkEcdsaSha256(signature) => {
-                let (signature, flags, counter) = sk_split(signature.as_bytes())?;
-                let mut signature = BytesMut::from(signature);
-                let r = get_mpint(&mut signature)?;
-                let s = get_mpint(&mut signature)?;
-                let e = || KeyError::InvalidSignatureEncoding;
-                Ok(EncodedSignature::SkP256 {
-                    r: EccR::from_be_bytes(u256_be(r.as_positive_bytes().ok_or_else(e)?)?),
-                    s: EccS::from_be_bytes(u256_be(s.as_positive_bytes().ok_or_else(e)?)?),
-                    flags,
-                    counter,
-                })
-            }
-            Self::SkEd25519(signature) => {
-                let (signature, flags, counter) = sk_split(signature.as_bytes())?;
-                let signature = Ed25519Signature::from_slice(signature)?;
-                Ok(EncodedSignature::SkEd25519 {
-                    r: EccR::from_be_bytes(*signature.r_bytes()),
-                    s: EccS::from_be_bytes(*signature.s_bytes()),
-                    flags,
-                    counter,
-                })
-            }
         }
     }
 
@@ -408,85 +212,9 @@ impl Signature {
                 )?;
                 public_key.verify(message, signature)?;
             }
-            Self::SkEcdsaSha256(_) | Self::SkEd25519(_) => {
-                return Err(KeyError::InvalidSignatureAlgorithm);
-            }
         }
         Ok(())
     }
-
-    pub fn verify_with_ssh_public_key(
-        &self,
-        message: &[u8],
-        public_key: &SshPublicKey,
-    ) -> Result<(), KeyError> {
-        match self {
-            Self::EcdsaSha256(signature) => {
-                Verifier::verify(&public_key.0, message, &signature.try_into()?)?;
-            }
-            Self::Ed25519(signature) => {
-                let signature = SshSignature::new(SshAlgorithm::Ed25519, signature.to_bytes())?;
-                Verifier::verify(&public_key.0, message, &signature)?;
-            }
-            Self::SkEcdsaSha256(signature) | Self::SkEd25519(signature) => {
-                let (_, flags, _) = sk_split(signature.as_bytes())?;
-                if flags & SK_USER_PRESENCE == 0 {
-                    return Err(KeyError::UserPresenceRequired);
-                }
-                Verifier::verify(&public_key.0, message, signature)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A `U256` from up to 32 big-endian bytes. An mpint's minimal
-/// encoding may carry fewer, which `U256::from_be_slice` refuses.
-fn u256_be(bytes: &[u8]) -> Result<[u8; 32], KeyError> {
-    let Some(pad) = 32usize.checked_sub(bytes.len()) else {
-        return Err(KeyError::InvalidSignatureEncoding);
-    };
-    let mut buf = [0; 32];
-    buf[pad..].copy_from_slice(bytes);
-    Ok(buf)
-}
-
-/// Append one SSH mpint, encoded from positive big-endian bytes.
-fn put_mpint(buf: &mut BytesMut, bytes: impl AsRef<[u8]>) -> Result<(), KeyError> {
-    let mpint = Mpint::from_positive_bytes(bytes.as_ref())?;
-    let bytes = mpint.as_bytes();
-    buf.put_u32(bytes.len() as u32);
-    buf.put_slice(bytes);
-    Ok(())
-}
-
-/// Take one SSH mpint off the front of `buf`.
-fn get_mpint(buf: &mut BytesMut) -> Result<Mpint, KeyError> {
-    let malformed = |_| KeyError::InvalidSignatureEncoding;
-    let length = buf.try_get_u32().map_err(malformed)? as usize;
-    if buf.remaining() < length {
-        return Err(KeyError::InvalidSignatureEncoding);
-    }
-    let blob = buf.copy_to_bytes(length);
-    Ok(Mpint::from_positive_bytes(&blob)?)
-}
-
-/// The `SK-*` signature flag bit attesting user presence (a touch).
-const SK_USER_PRESENCE: u8 = 0x01;
-
-/// Decode an `SK-*` signature into `(signature, flags, counter)`.
-/// See <https://cvsweb.openbsd.org/src/usr.bin/ssh/PROTOCOL.u2f?annotate=HEAD>
-fn sk_split(raw_signature: &[u8]) -> Result<(&[u8], u8, u32), KeyError> {
-    const TRAILER_LEN: usize = 1 + 4;
-    let n = raw_signature.len();
-    if n < TRAILER_LEN {
-        return Err(KeyError::SignatureTooShort);
-    }
-    let (signature, mut trailer) = raw_signature.split_at(n - TRAILER_LEN);
-    let flags = trailer.get_u8();
-    let counter = trailer.get_u32();
-    assert!(trailer.is_empty(), "leftover trailer bytes");
-    Ok((signature, flags, counter))
 }
 
 /// Extract the signature on a certificate.
@@ -513,29 +241,12 @@ impl TryFrom<&Certificate> for Signature {
     }
 }
 
-/// Translate from an SSH signature.
-impl TryFrom<SshSignature> for Signature {
-    type Error = KeyError;
-
-    fn try_from(signature: SshSignature) -> Result<Self, Self::Error> {
-        use EcdsaCurve::*;
-        use SshAlgorithm::*;
-        match signature.algorithm() {
-            Ecdsa { curve: NistP256 } => Ok(Self::EcdsaSha256(signature.try_into()?)),
-            Ed25519 => Ok(Self::Ed25519(signature.try_into()?)),
-            SkEcdsaSha2NistP256 => Ok(Self::SkEcdsaSha256(signature.to_owned())),
-            SkEd25519 => Ok(Self::SkEd25519(signature.to_owned())),
-            _ => Err(Self::Error::InvalidSignatureAlgorithm),
-        }
-    }
-}
-
 /// Produce a verifiable signature.
 #[allow(async_fn_in_trait)]
-pub trait Signer {
+pub trait Signer<P: SignKind = SignedWithX509> {
     type Error: std::fmt::Debug + std::fmt::Display;
 
-    async fn sign<T: ToBeSigned>(&mut self, thing: T) -> Result<Signed<T>, Self::Error>;
+    async fn sign<T: ToBeSigned>(&mut self, thing: T) -> Result<Signed<T, P>, Self::Error>;
 }
 
 /// Some data or a hash to be signed.
@@ -579,20 +290,41 @@ impl ToBeSignedFields {
     }
 }
 
-/// A signed envelope around some data.
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-pub struct Signed<T> {
-    payload: T,
-    key_id: KeyId,
-    signature: EncodedSignature,
+pub trait SignKind {
+    type EncodedSignature: JsonSchema + Serialize + for<'de> Deserialize<'de> + Debug + Clone;
 }
 
-impl<T> Signed<T> {
-    pub fn new(payload: T, key_id: KeyId, signature: EncodedSignature) -> Self {
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct SignedWithX509;
+
+impl SignKind for SignedWithX509 {
+    type EncodedSignature = EncodedSignature;
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct SignedWithSsh;
+
+impl SignKind for SignedWithSsh {
+    type EncodedSignature = EncodedSshSignature;
+}
+
+/// A signed envelope around some data.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct Signed<T, P: SignKind = SignedWithX509> {
+    payload: T,
+    key_id: KeyId,
+    signature: P::EncodedSignature,
+    #[serde(skip)]
+    _phantom: PhantomData<P>,
+}
+
+impl<T, P: SignKind> Signed<T, P> {
+    pub fn new(payload: T, key_id: KeyId, signature: P::EncodedSignature) -> Self {
         Self {
             payload,
             key_id,
             signature,
+            _phantom: PhantomData,
         }
     }
 
@@ -608,12 +340,12 @@ impl<T> Signed<T> {
         &self.key_id
     }
 
-    pub fn signature(&self) -> &EncodedSignature {
+    pub fn signature(&self) -> &P::EncodedSignature {
         &self.signature
     }
 }
 
-impl<T> Deref for Signed<T> {
+impl<T, P: SignKind> Deref for Signed<T, P> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -621,25 +353,13 @@ impl<T> Deref for Signed<T> {
     }
 }
 
-impl<T: ToBeSigned> Signed<T> {
-    /// Verify that the signature on a payload was produced by the private key
-    /// corresponding to the given SSH public key.
-    pub fn verify_with_ssh_public_key(
-        self,
-        public_key: &SshPublicKey,
-    ) -> Result<Verified<T>, KeyError> {
-        self.signature
-            .decode()?
-            .verify_with_ssh_public_key(&self.to_be_signed(), public_key)?;
-        Ok(Verified {
-            signed: self,
-            verified_by: public_key.key_id()?,
-        })
-    }
-
+impl<T: ToBeSigned> Signed<T, SignedWithX509> {
     /// Verify that the signature on a payload was produced by the private key
     /// corresponding to the subject of `cert`.
-    pub fn verify_with_cert(self, cert: &Certificate) -> Result<Verified<T>, KeyError> {
+    pub fn verify_with_cert(
+        self,
+        cert: &Certificate,
+    ) -> Result<Verified<T, SignedWithX509>, KeyError> {
         let spki = &cert.tbs_certificate.subject_public_key_info;
         self.signature
             .decode()?
@@ -648,26 +368,6 @@ impl<T: ToBeSigned> Signed<T> {
             signed: self,
             verified_by: KeyId::try_from(cert)?,
         })
-    }
-
-    /// Derive a signature algorithm from an SSH public key algorithm.
-    /// This mapping must be one-to-one.
-    pub fn signature_algorithm_from_ssh_public_key(
-        public_key: &SshPublicKey,
-    ) -> Result<AlgorithmIdentifierOwned, KeyError> {
-        use EcdsaCurve::*;
-        use SshAlgorithm::*;
-        match public_key.algorithm() {
-            Ecdsa { curve: NistP256 } | SkEcdsaSha2NistP256 => Ok(AlgorithmIdentifierOwned {
-                oid: ECDSA_WITH_SHA_256,
-                parameters: None,
-            }),
-            Ed25519 | SkEd25519 => Ok(AlgorithmIdentifierOwned {
-                oid: ID_ED_25519,
-                parameters: None,
-            }),
-            _ => Err(KeyError::InvalidPublicKeyAlgorithm),
-        }
     }
 
     /// Derive a signature algorithm from the subject public key algorithm.
@@ -692,16 +392,33 @@ impl<T: ToBeSigned> Signed<T> {
     }
 }
 
+impl<T: ToBeSigned> Signed<T, SignedWithSsh> {
+    /// Verify that the signature on a payload was produced by the private key
+    /// corresponding to the given SSH public key.
+    pub fn verify_with_ssh_public_key(
+        self,
+        public_key: &SshPublicKey,
+    ) -> Result<Verified<T, SignedWithSsh>, KeyError> {
+        self.signature
+            .decode()?
+            .verify(&self.to_be_signed(), public_key)?;
+        Ok(Verified {
+            signed: self,
+            verified_by: public_key.key_id()?,
+        })
+    }
+}
+
 /// An envelope whose signature has been verified. Deliberately not
 /// deserializable, must be produced via verification.
 #[derive(Clone, Debug, JsonSchema, Serialize)]
-pub struct Verified<T> {
-    signed: Signed<T>,
+pub struct Verified<T, P: SignKind = SignedWithX509> {
+    signed: Signed<T, P>,
     verified_by: KeyId,
 }
 
-impl<T> Verified<T> {
-    pub fn into_signed(self) -> Signed<T> {
+impl<T, P: SignKind> Verified<T, P> {
+    pub fn into_signed(self) -> Signed<T, P> {
         self.signed
     }
 
@@ -718,8 +435,8 @@ impl<T> Verified<T> {
     }
 }
 
-impl<T> Deref for Verified<T> {
-    type Target = Signed<T>;
+impl<T, P: SignKind> Deref for Verified<T, P> {
+    type Target = Signed<T, P>;
 
     fn deref(&self) -> &Self::Target {
         &self.signed
@@ -1034,18 +751,6 @@ impl EphemeralKey {
             signature,
         })
     }
-
-    pub fn ssh_public_key(&self) -> SshPublicKey {
-        use ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey};
-        match &self.key {
-            SigningKey::Ed25519(key) => {
-                SshPublicKey(Ed25519PublicKey::from(key.verifying_key()).into())
-            }
-            SigningKey::P256(key) => SshPublicKey(
-                EcdsaPublicKey::from(ecdsa::VerifyingKey::from(key.public_key())).into(),
-            ),
-        }
-    }
 }
 
 impl Signer for EphemeralKey {
@@ -1169,26 +874,6 @@ mod test {
             .verifying_key()
             .verify_strict(&digest, &signature)
             .unwrap();
-    }
-
-    #[test]
-    fn test_sk_split() {
-        assert!(matches!(
-            sk_split(b"").unwrap_err(),
-            KeyError::SignatureTooShort
-        ));
-        assert!(matches!(
-            sk_split(b"abcd").unwrap_err(),
-            KeyError::SignatureTooShort
-        ));
-        assert!(matches!(
-            sk_split(b"abcde").unwrap(),
-            (&[], 0x61, 0x62_63_64_65)
-        ));
-        assert!(matches!(
-            sk_split(b"sigabcde").unwrap(),
-            (&[0x73, 0x69, 0x67], 0x61, 0x62_63_64_65)
-        ));
     }
 
     #[tokio::test]
