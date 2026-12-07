@@ -1613,7 +1613,7 @@ mod test {
     fn root() -> EphemeralKey {
         let subject = "CN=Test Root,O=Oxide Computer Company,C=US";
         EphemeralKey::new_root(
-            KeyType::P256,
+            KeyType::P384,
             subject.parse().unwrap(),
             Validity::from_now(Duration::from_secs(60)).unwrap(),
         )

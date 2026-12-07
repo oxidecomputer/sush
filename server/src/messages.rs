@@ -362,7 +362,7 @@ mod wire_format {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220031".to_string(),
         };
-        let signature = EncodedSignature::P256 {
+        let signature = EncodedSignature::P384 {
             r: "abandon".parse().unwrap(),
             s: "zoo".parse().unwrap(),
         };

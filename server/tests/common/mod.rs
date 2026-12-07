@@ -132,7 +132,7 @@ pub fn ephemeral_root() -> EphemeralKey {
     OsRng.fill_bytes(&mut buf);
     let id = Codephrase::<Codephrase88>::random();
     EphemeralKey::new_root(
-        KeyType::P256,
+        KeyType::P384,
         format!("CN=Ephemeral Test Key {id},O=Oxide Computer Company,C=US")
             .parse()
             .unwrap(),

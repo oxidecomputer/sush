@@ -417,7 +417,7 @@ mod tests {
 
     async fn request(job_id: JobId, session_id: SessionId) -> VerifiedJob {
         let mut root = EphemeralKey::new_root(
-            KeyType::P256,
+            KeyType::P384,
             "CN=Test Root,O=Oxide Computer Company,C=US"
                 .parse()
                 .unwrap(),

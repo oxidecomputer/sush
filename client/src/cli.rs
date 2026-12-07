@@ -1281,11 +1281,11 @@ mod test {
 
     async fn chain(validity: Validity) -> (KeyId, String, Certificate) {
         let subject = |name: &str| format!("CN={name},O=Test,C=US").parse().unwrap();
-        let mut root = EphemeralKey::new_root(KeyType::P256, subject("root"), validity).unwrap();
+        let mut root = EphemeralKey::new_root(KeyType::P384, subject("root"), validity).unwrap();
         let issuer = root.subject();
         let algorithm = root.signature_algorithm();
         let child = EphemeralKey::new_child(
-            KeyType::P256,
+            KeyType::P384,
             subject("child"),
             issuer,
             validity,

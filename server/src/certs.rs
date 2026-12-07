@@ -117,7 +117,7 @@ mod tests {
 
     fn root(name: &str) -> EphemeralKey {
         let subject = format!("CN={name},O=Oxide Computer Company,C=US");
-        EphemeralKey::new_root(KeyType::P256, subject.parse().unwrap(), validity()).unwrap()
+        EphemeralKey::new_root(KeyType::P384, subject.parse().unwrap(), validity()).unwrap()
     }
 
     async fn child(parent: &mut EphemeralKey, name: &str) -> EphemeralKey {

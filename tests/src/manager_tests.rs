@@ -1707,7 +1707,7 @@ async fn cert_chain() {
         vec![root.cert().clone()]
     );
     let other = EphemeralKey::new_root(
-        KeyType::P256,
+        KeyType::P384,
         ephemeral_test_subject(),
         Validity::from_now(Duration::from_secs(60)).unwrap(),
     )
