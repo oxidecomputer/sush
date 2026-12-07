@@ -41,7 +41,7 @@ use thiserror::Error;
 use crate::codephrase_newtype;
 use crate::codephrases::InvalidCodephrase;
 use crate::keys::{
-    EccR, EccS, EncodedSignature, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned,
+    Ecc256R, Ecc256S, EncodedSignature, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned,
     ToBeSignedFields, Verified,
 };
 use crate::ssh_keys::{EncodedSshSignature, SshPublicKey};
@@ -141,8 +141,8 @@ impl RequestKey {
                 nonce,
                 seq: request.seq,
                 signature: EncodedSignature::Ed25519 {
-                    r: EccR::from_be_bytes(*signature.r_bytes()),
-                    s: EccS::from_be_bytes(*signature.s_bytes()),
+                    r: Ecc256R::from_be_bytes(*signature.r_bytes()),
+                    s: Ecc256S::from_be_bytes(*signature.s_bytes()),
                 },
             }),
         }

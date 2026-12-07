@@ -24,7 +24,7 @@ use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Algorithm as SshAlgorithm, EcdsaCurve, HashAlg, Mpint};
 
 use crate::authn::{AuthnError, AuthnParams};
-use crate::keys::{EccR, EccS, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned};
+use crate::keys::{Ecc256R, Ecc256S, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned};
 
 /// A (de)serializable wrapper around [`ssh_key::PublicKey`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,22 +125,22 @@ impl JsonSchema for SshPublicKey {
 #[serde(rename_all = "kebab-case")]
 pub enum EncodedSshSignature {
     P256 {
-        r: EccR,
-        s: EccS,
+        r: Ecc256R,
+        s: Ecc256S,
     },
     Ed25519 {
-        r: EccR,
-        s: EccS,
+        r: Ecc256R,
+        s: Ecc256S,
     },
     SkP256 {
-        r: EccR,
-        s: EccS,
+        r: Ecc256R,
+        s: Ecc256S,
         flags: u8,
         counter: u32,
     },
     SkEd25519 {
-        r: EccR,
-        s: EccS,
+        r: Ecc256R,
+        s: Ecc256S,
         flags: u8,
         counter: u32,
     },
@@ -249,12 +249,12 @@ impl SshSignature {
     pub fn encode(&self) -> Result<EncodedSshSignature, KeyError> {
         match self {
             Self::EcdsaSha256(signature) => Ok(EncodedSshSignature::P256 {
-                r: EccR::from_be_bytes(signature.r().to_bytes().into()),
-                s: EccS::from_be_bytes(signature.s().to_bytes().into()),
+                r: Ecc256R::from_be_bytes(signature.r().to_bytes().into()),
+                s: Ecc256S::from_be_bytes(signature.s().to_bytes().into()),
             }),
             Self::Ed25519(signature) => Ok(EncodedSshSignature::Ed25519 {
-                r: EccR::from_be_bytes(*signature.r_bytes()),
-                s: EccS::from_be_bytes(*signature.s_bytes()),
+                r: Ecc256R::from_be_bytes(*signature.r_bytes()),
+                s: Ecc256S::from_be_bytes(*signature.s_bytes()),
             }),
             Self::SkEcdsaSha256(signature) => {
                 let (signature, flags, counter) = sk_split(signature.as_bytes())?;
@@ -263,8 +263,8 @@ impl SshSignature {
                 let s = get_mpint(&mut signature)?;
                 let e = || KeyError::InvalidSignatureEncoding;
                 Ok(EncodedSshSignature::SkP256 {
-                    r: EccR::from_be_bytes(u256_be(r.as_positive_bytes().ok_or_else(e)?)?),
-                    s: EccS::from_be_bytes(u256_be(s.as_positive_bytes().ok_or_else(e)?)?),
+                    r: Ecc256R::from_be_bytes(u256_be(r.as_positive_bytes().ok_or_else(e)?)?),
+                    s: Ecc256S::from_be_bytes(u256_be(s.as_positive_bytes().ok_or_else(e)?)?),
                     flags,
                     counter,
                 })
@@ -273,8 +273,8 @@ impl SshSignature {
                 let (signature, flags, counter) = sk_split(signature.as_bytes())?;
                 let signature = Ed25519Signature::from_slice(signature)?;
                 Ok(EncodedSshSignature::SkEd25519 {
-                    r: EccR::from_be_bytes(*signature.r_bytes()),
-                    s: EccS::from_be_bytes(*signature.s_bytes()),
+                    r: Ecc256R::from_be_bytes(*signature.r_bytes()),
+                    s: Ecc256S::from_be_bytes(*signature.s_bytes()),
                     flags,
                     counter,
                 })

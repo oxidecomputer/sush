@@ -861,7 +861,7 @@ impl FromStr for JobOutputStream {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::keys::{EccR, EccS, EncodedSignature};
+    use crate::keys::{Ecc256R, Ecc256S, EncodedSignature};
 
     /// A sequence number encodes to four words, parses back liberally,
     /// and orders numerically.
@@ -907,7 +907,7 @@ mod test {
         );
 
         let mut wide = Vec::new();
-        ciborium::ser::into_writer(&EccR::from_be_bytes([0xff; 32]), &mut wide).unwrap();
+        ciborium::ser::into_writer(&Ecc256R::from_be_bytes([0xff; 32]), &mut wide).unwrap();
         assert!(ciborium::de::from_reader::<SessionSeq, _>(wide.as_slice()).is_err());
     }
 
@@ -1002,8 +1002,8 @@ mod test {
             request,
             KeyId::random(),
             EncodedSignature::Ed25519 {
-                r: EccR::from_be_bytes([0; 32]),
-                s: EccS::from_be_bytes([0; 32]),
+                r: Ecc256R::from_be_bytes([0; 32]),
+                s: Ecc256S::from_be_bytes([0; 32]),
             },
         );
         signer.job_started(signed.clone());

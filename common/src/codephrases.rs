@@ -497,16 +497,16 @@ mod test {
     #[test]
     fn wide_values_reject_where_truncated() {
         use crate::jobs::JobId;
-        use crate::keys::EccR;
+        use crate::keys::Ecc256R;
 
-        let wide = EccR::from_be_bytes([0xff; 32]).to_string();
-        assert!(wide.parse::<EccR>().is_ok());
+        let wide = Ecc256R::from_be_bytes([0xff; 32]).to_string();
+        assert!(wide.parse::<Ecc256R>().is_ok());
         assert!(wide.parse::<JobId>().is_err());
         assert!(serde_json::from_value::<JobId>(serde_json::json!(wide)).is_err());
 
         let mut bytes = Vec::new();
-        ciborium::ser::into_writer(&EccR::from_be_bytes([0xff; 32]), &mut bytes).unwrap();
-        assert!(ciborium::de::from_reader::<EccR, _>(bytes.as_slice()).is_ok());
+        ciborium::ser::into_writer(&Ecc256R::from_be_bytes([0xff; 32]), &mut bytes).unwrap();
+        assert!(ciborium::de::from_reader::<Ecc256R, _>(bytes.as_slice()).is_ok());
         assert!(ciborium::de::from_reader::<JobId, _>(bytes.as_slice()).is_err());
 
         let canonical = JobId::from_be_bytes([0xff; 16]);

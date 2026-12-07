@@ -42,6 +42,7 @@ libcontract-sys = "1"
 lru = "0.18"
 memmap2 = "0.9"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 pem-rfc7468 = { version = "0.7", features = ["std"] }
 percent-encoding = "2"
 permission-slip-client = { git = "https://github.com/oxidecomputer/permission-slip", rev = "e1ac78d5ddf1e02b977d6c5d1c1147cb08dac1ca", features = ["sush-types"] }

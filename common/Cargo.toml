@@ -20,6 +20,7 @@ hex.workspace = true
 http-range-header.workspace = true
 http.workspace = true
 p256.workspace = true
+p384.workspace = true
 pem-rfc7468.workspace = true
 rand.workspace = true
 rand_core.workspace = true

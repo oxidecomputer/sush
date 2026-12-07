@@ -821,6 +821,8 @@ async fn streaming_job() {
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
         .config(ConfigDropshot {
             bind_address: local_addr(),
+            // The payload might go over 1MB (the default max body size).
+            default_request_body_max_bytes: 10 * 1024,
             ..Default::default()
         })
         .version_policy(version_policy())
