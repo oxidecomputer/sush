@@ -159,7 +159,7 @@ pub fn ephemeral_test_subject() -> Name {
 
 pub fn ephemeral_test_root() -> EphemeralKey {
     EphemeralKey::new_root(
-        KeyType::P256,
+        KeyType::P384,
         ephemeral_test_subject(),
         Validity::from_now(Duration::from_secs(60)).unwrap(),
     )

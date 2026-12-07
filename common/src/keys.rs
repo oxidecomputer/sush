@@ -19,12 +19,6 @@ use ed25519_dalek::{
     VerifyingKey as Ed25519VerifyingKey,
 };
 use p256::pkcs8::{self, EncodePrivateKey as _};
-use p256::{
-    SecretKey as P256SecretKey,
-    ecdsa::{
-        Signature as P256Signature, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey,
-    },
-};
 use p384::{
     SecretKey as P384SecretKey,
     ecdsa::{
@@ -41,9 +35,7 @@ use thiserror::Error;
 use x509_cert::der::Encode as _;
 use x509_cert::der::asn1::{Any, BitString, OctetString};
 use x509_cert::der::oid::ObjectIdentifier;
-use x509_cert::der::oid::db::rfc5912::{
-    ECDSA_WITH_SHA_256, ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_256_R_1, SECP_384_R_1,
-};
+use x509_cert::der::oid::db::rfc5912::{ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_384_R_1};
 use x509_cert::der::oid::db::rfc8410::ID_ED_25519;
 use x509_cert::der::pem::{LineEnding, PemLabel as _, encode_string as pem_encode};
 use x509_cert::ext::Extension;
@@ -170,7 +162,6 @@ codephrase_newtype! {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum EncodedSignature {
-    P256 { r: Ecc256R, s: Ecc256S },
     P384 { r: Ecc384R, s: Ecc384S },
     Ed25519 { r: Ecc256R, s: Ecc256S },
 }
@@ -178,9 +169,6 @@ pub enum EncodedSignature {
 impl EncodedSignature {
     fn decode(&self) -> Result<Signature, KeyError> {
         match self {
-            EncodedSignature::P256 { r, s } => Ok(Signature::EcdsaSha256(
-                P256Signature::from_scalars(r.to_be_bytes(), s.to_be_bytes())?,
-            )),
             EncodedSignature::P384 { r, s } => Ok(Signature::EcdsaSha384(
                 P384Signature::from_scalars(r.to_be_bytes(), s.to_be_bytes())?,
             )),
@@ -192,10 +180,6 @@ impl EncodedSignature {
 
     pub(crate) fn from_auth_params(params: &mut AuthnParams) -> Result<Self, AuthnError> {
         match params.parse::<String>("alg")?.as_str() {
-            "p256" => Ok(EncodedSignature::P256 {
-                r: params.parse("r")?,
-                s: params.parse("s")?,
-            }),
             "p384" => Ok(EncodedSignature::P384 {
                 r: params.parse("r")?,
                 s: params.parse("s")?,
@@ -210,7 +194,6 @@ impl EncodedSignature {
 
     pub(crate) fn format_auth_params(&self) -> String {
         match self {
-            EncodedSignature::P256 { r, s } => format!("alg=p256, r={r}, s={s}"),
             EncodedSignature::P384 { r, s } => format!("alg=p384, r={r}, s={s}"),
             EncodedSignature::Ed25519 { r, s } => format!("alg=ed25519, r={r}, s={s}"),
         }
@@ -220,7 +203,6 @@ impl EncodedSignature {
 /// Decoded digital signature.
 #[derive(Debug)]
 pub enum Signature {
-    EcdsaSha256(P256Signature),
     EcdsaSha384(P384Signature),
     Ed25519(Ed25519Signature),
 }
@@ -228,9 +210,6 @@ pub enum Signature {
 impl Signature {
     pub fn to_bit_string(&self) -> Result<BitString, KeyError> {
         match self {
-            Self::EcdsaSha256(signature) => Ok(BitString::from_bytes(
-                signature.to_der().to_bytes().as_ref(),
-            )?),
             Self::EcdsaSha384(signature) => Ok(BitString::from_bytes(
                 signature.to_der().to_bytes().as_ref(),
             )?),
@@ -240,10 +219,6 @@ impl Signature {
 
     pub fn encode(&self) -> Result<EncodedSignature, KeyError> {
         match self {
-            Self::EcdsaSha256(signature) => Ok(EncodedSignature::P256 {
-                r: Ecc256R::from_be_bytes(signature.r().to_bytes().into()),
-                s: Ecc256S::from_be_bytes(signature.s().to_bytes().into()),
-            }),
             Self::EcdsaSha384(signature) => Ok(EncodedSignature::P384 {
                 r: Ecc384R::from_be_bytes(signature.r().to_bytes().into()),
                 s: Ecc384S::from_be_bytes(signature.s().to_bytes().into()),
@@ -262,10 +237,6 @@ impl Signature {
     ) -> Result<(), KeyError> {
         let public_key_bytes = spki.subject_public_key.raw_bytes();
         match self {
-            Self::EcdsaSha256(signature) => {
-                let public_key = P256VerifyingKey::from_sec1_bytes(public_key_bytes)?;
-                public_key.verify(message, signature)?;
-            }
             Self::EcdsaSha384(signature) => {
                 let public_key = P384VerifyingKey::from_sec1_bytes(public_key_bytes)?;
                 public_key.verify(message, signature)?;
@@ -294,10 +265,6 @@ impl TryFrom<&Certificate> for Signature {
 
         let signature = cert.signature.raw_bytes();
         match cert.signature_algorithm {
-            AlgorithmIdentifierOwned {
-                oid: ECDSA_WITH_SHA_256,
-                parameters: None,
-            } => Ok(Self::EcdsaSha256(P256Signature::from_der(signature)?)),
             AlgorithmIdentifierOwned {
                 oid: ECDSA_WITH_SHA_384,
                 parameters: None,
@@ -498,9 +465,6 @@ pub enum KeyType {
     /// EdDSA signatures over djb's Curve25519.
     Ed25519,
 
-    /// ECDSA signatures over the NIST P-256 curve.
-    P256,
-
     /// ECDSA signatures over the NIST P-384 curve.
     P384,
 }
@@ -508,7 +472,6 @@ pub enum KeyType {
 /// A in-memory-only signing (a.k.a. private, secret) key.
 enum SigningKey {
     Ed25519(Ed25519SigningKey),
-    P256(P256SecretKey),
     P384(P384SecretKey),
 }
 
@@ -517,7 +480,6 @@ impl SigningKey {
     fn new(key_type: KeyType) -> Self {
         match key_type {
             KeyType::Ed25519 => Self::Ed25519(Ed25519SigningKey::generate(&mut OsRng)),
-            KeyType::P256 => Self::P256(P256SecretKey::random(&mut OsRng)),
             KeyType::P384 => Self::P384(P384SecretKey::random(&mut OsRng)),
         }
     }
@@ -526,7 +488,6 @@ impl SigningKey {
     fn sign(&self, message: &[u8]) -> Signature {
         match self {
             Self::Ed25519(key) => Signature::Ed25519(key.sign(message)),
-            Self::P256(key) => Signature::EcdsaSha256(P256SigningKey::from(key).sign(message)),
             Self::P384(key) => Signature::EcdsaSha384(P384SigningKey::from(key).sign(message)),
         }
     }
@@ -537,10 +498,6 @@ impl SigningKey {
     fn signature_algorithm(&self) -> AlgorithmIdentifierOwned {
         match self {
             Self::Ed25519(_) => self.algorithm_id(),
-            Self::P256(_) => AlgorithmIdentifierOwned {
-                oid: ECDSA_WITH_SHA_256,
-                parameters: None,
-            },
             Self::P384(_) => AlgorithmIdentifierOwned {
                 oid: ECDSA_WITH_SHA_384,
                 parameters: None,
@@ -557,10 +514,6 @@ impl SigningKey {
                 oid: ID_ED_25519,
                 parameters: None,
             },
-            Self::P256(_) => AlgorithmIdentifierOwned {
-                oid: ID_EC_PUBLIC_KEY,
-                parameters: Some((&SECP_256_R_1).into()),
-            },
             Self::P384(_) => AlgorithmIdentifierOwned {
                 oid: ID_EC_PUBLIC_KEY,
                 parameters: Some((&SECP_384_R_1).into()),
@@ -572,7 +525,6 @@ impl SigningKey {
     fn public_key(&self) -> Vec<u8> {
         match self {
             Self::Ed25519(key) => key.verifying_key().as_bytes().to_vec(),
-            Self::P256(key) => key.public_key().to_sec1_bytes().to_vec(),
             Self::P384(key) => key.public_key().to_sec1_bytes().to_vec(),
         }
     }
@@ -736,7 +688,6 @@ impl EphemeralKey {
     pub fn private_key_pem(&self) -> Result<String, KeyError> {
         let pem = match &self.key {
             SigningKey::Ed25519(key) => key.to_pkcs8_pem(LineEnding::LF)?,
-            SigningKey::P256(key) => key.to_pkcs8_pem(LineEnding::LF)?,
             SigningKey::P384(key) => key.to_pkcs8_pem(LineEnding::LF)?,
         };
         Ok(pem.to_string())
@@ -944,7 +895,7 @@ mod test {
     #[tokio::test]
     async fn signing() {
         let mut key = EphemeralKey::new_root(
-            KeyType::P256,
+            KeyType::P384,
             String::from("CN=Ephemeral Test Signing Key,O=Oxide Computer Company,C=US")
                 .parse()
                 .unwrap(),
@@ -960,7 +911,7 @@ mod test {
             let signature = signed.signature();
             assert!(signatures.insert(signature.clone()), "duplicate signature");
             let signature_string = serde_json::to_string(&signature).unwrap();
-            assert!(signature_string.starts_with("{\"p256\":{\"r\":\""));
+            assert!(signature_string.starts_with("{\"p384\":{\"r\":\""));
             assert!(signature_string.contains("\"s\":\""));
             assert!(signature_string.ends_with("\"}}"));
             assert_eq!(
