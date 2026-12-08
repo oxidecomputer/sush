@@ -545,6 +545,17 @@ mod test {
 
     use super::*;
 
+    // On NixOS /usr/bin/tty doesn't exist, and we need to override it for the tests to run. We
+    // require both setting the environment variable and a --cfg to prevent any accidental change of
+    // this outside of NixOS. The variable is set by flake.nix at the root of the project.
+    const TTY: &str = match option_env!("SUSH_OVERRIDE_BIN_TTY") {
+        #[cfg(sush_insecure_allow_bin_override)]
+        Some(bin) => bin,
+        #[cfg(not(sush_insecure_allow_bin_override))]
+        Some(_) => panic!("--cfg sush_insecure_allow_bin_override is not set"),
+        None => "/usr/bin/tty",
+    };
+
     /// Exercise the race between process exit and slurping all of its
     /// output from the pseudoterminal.
     #[named]
@@ -566,7 +577,7 @@ mod test {
             let mut posix_spawn = PosixSpawn::new().unwrap();
             posix_spawn.stdio(stdio).unwrap();
             let child = posix_spawn
-                .spawn("/usr/bin/tty", &["tty"], &[] as &[(&str, &str)])
+                .spawn(TTY, &["tty"], &[] as &[(&str, &str)])
                 .unwrap();
             let job = Job::start(
                 log,
