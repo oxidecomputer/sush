@@ -46,6 +46,9 @@ use crate::state::{GossipNetwork, State, StateManager};
 /// Maximum amount of time we're willing to wait for job start or stop.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Maximum number of jobs in one page of history.
+const MAX_HISTORY_LIMIT: u32 = 1_000;
+
 #[derive(Debug)]
 pub struct JobManager {
     log: Logger,
@@ -654,17 +657,18 @@ impl JobManager {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<JobRecord>, JobError> {
+        let limit = if limit == 0 {
+            MAX_HISTORY_LIMIT
+        } else {
+            limit.min(MAX_HISTORY_LIMIT)
+        };
         let state = self.state.borrow();
         let history = state.history();
         Ok(history
             .iter()
             .filter(|(job_id, ..)| history.job_access(job_id, authn).is_some())
             .skip(offset as usize)
-            .take(if limit == 0 {
-                usize::MAX
-            } else {
-                limit as usize
-            })
+            .take(limit as usize)
             .map(|(_, request, status)| JobRecord {
                 request: request.cloned().map(Verified::into_signed),
                 status: status.to_owned(),
