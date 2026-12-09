@@ -1445,13 +1445,9 @@ async fn job(
                 StatusDisplayStyle::Medium
             };
             if wait {
-                let status = job_watch(ctx, client, &job_id, None).await?;
-                let JobRecord { request, .. } = job_record(ctx, client, &job_id, None).await?;
-                ctx.job_status(&job_id, request.as_ref(), &status, style);
-                Ok(())
-            } else {
-                job_status(ctx, client, &job_id, style).await
+                job_watch(ctx, client, &job_id, None).await?;
             }
+            job_status(ctx, client, &job_id, style).await
         }
 
         (JobCommand::Stdout { target, output }, Some(client)) => {
