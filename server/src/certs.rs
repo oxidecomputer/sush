@@ -4,8 +4,7 @@
 
 //! X.509 certificates for job signature validation.
 
-use std::collections::BTreeMap;
-
+use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use x509_cert::Certificate;
 use x509_cert::der::Encode as _;
 
@@ -13,11 +12,28 @@ use sush_common::jobs::{SignedJob, VerifiedJob};
 use sush_common::keys::{KeyError, KeyId, Signature};
 
 /// Trust anchors for signed job request signatures.
-/// Anchors may be roots or intermediates; intermediates
-/// record the key ID of their issuers.
 #[derive(Debug)]
 pub struct Certificates {
-    anchors: BTreeMap<KeyId, (Certificate, Option<KeyId>)>,
+    anchors: IdOrdMap<Anchor>,
+}
+
+/// A root or intermediate trust anchor. Intermediates
+/// include the key ID of their parents.
+#[derive(Debug)]
+struct Anchor {
+    key_id: KeyId,
+    cert: Certificate,
+    parent: Option<KeyId>,
+}
+
+impl IdOrdItem for Anchor {
+    type Key<'a> = &'a KeyId;
+
+    fn key(&self) -> Self::Key<'_> {
+        &self.key_id
+    }
+
+    id_upcast!();
 }
 
 impl Certificates {
@@ -26,26 +42,30 @@ impl Certificates {
     /// an intermediate's signature is not verified by a preceding
     /// anchor.
     pub fn new(anchors: &[Certificate]) -> Result<Self, KeyError> {
-        let mut trusted: BTreeMap<KeyId, (Certificate, Option<KeyId>)> = BTreeMap::new();
+        let mut trusted = IdOrdMap::<Anchor>::new();
         for cert in anchors {
             let key_id = KeyId::try_from(cert)?;
             let tbs = cert.tbs_certificate.to_der()?;
             let signature = Signature::try_from(cert)?;
-            let parent_id = if cert.tbs_certificate.subject == cert.tbs_certificate.issuer {
+            let parent = if cert.tbs_certificate.subject == cert.tbs_certificate.issuer {
                 signature.verify_with_spki(&tbs, &cert.tbs_certificate.subject_public_key_info)?;
                 None
             } else {
-                let (parent_id, (parent, _)) = trusted
+                let parent = trusted
                     .iter()
-                    .find(|(_, (parent, _))| {
-                        parent.tbs_certificate.subject == cert.tbs_certificate.issuer
+                    .find(|parent| {
+                        parent.cert.tbs_certificate.subject == cert.tbs_certificate.issuer
                     })
                     .ok_or_else(|| KeyError::UnanchoredCert(key_id.clone()))?;
                 signature
-                    .verify_with_spki(&tbs, &parent.tbs_certificate.subject_public_key_info)?;
-                Some(parent_id.clone())
+                    .verify_with_spki(&tbs, &parent.cert.tbs_certificate.subject_public_key_info)?;
+                Some(parent.key_id.clone())
             };
-            trusted.insert(key_id, (cert.clone(), parent_id));
+            trusted.insert_overwrite(Anchor {
+                key_id,
+                cert: cert.clone(),
+                parent,
+            });
         }
         Ok(Self { anchors: trusted })
     }
@@ -60,7 +80,7 @@ impl Certificates {
         let mut chain = Vec::new();
         let mut next = Some(key_id.to_owned());
         while let Some(key_id) = next {
-            let (cert, parent) = self
+            let Anchor { cert, parent, .. } = self
                 .anchors
                 .get(&key_id)
                 .ok_or(KeyError::MissingCert(key_id))?;
@@ -73,7 +93,7 @@ impl Certificates {
 
     /// Verify a job signature against its signing certificate.
     pub fn verify(&self, job: &SignedJob) -> Result<VerifiedJob, KeyError> {
-        let (cert, _) = self
+        let Anchor { cert, .. } = self
             .anchors
             .get(job.key_id())
             .ok_or_else(|| KeyError::MissingCert(job.key_id().to_owned()))?;
