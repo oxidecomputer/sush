@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use dropshot_api_manager_types::semver::Version;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Either, Full, Limited};
@@ -55,6 +56,7 @@ use tokio::{select, spawn, try_join};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
+use sush_api::{VERSION_HEADER, latest_version, oldest_version};
 use sush_common::authn::Challenge;
 use sush_common::keys::SshPublicKey;
 use sush_common::targets::{Cubbies, SledId, Target};
@@ -301,6 +303,9 @@ fn own_version<B>(log: &Logger, request: &Request<B>) -> Option<Response<ProxyBo
     {
         return None;
     }
+    if let Some(response) = unsupported_version(request) {
+        return Some(response);
+    }
     let response = serde_json::to_vec(&VersionInfo::current())
         .ok()
         .and_then(|body| {
@@ -314,6 +319,27 @@ fn own_version<B>(log: &Logger, request: &Request<B>) -> Option<Response<ProxyBo
         warn!(log, "unable to answer /version; forwarding to a sled");
     }
     response
+}
+
+/// Refuse a request unless the client reports a supported API version
+/// and return the refusal. Servers check versions on forwarded requests.
+fn unsupported_version<B>(request: &Request<B>) -> Option<Response<ProxyBody>> {
+    let version: Option<Version> = request
+        .headers()
+        .get(VERSION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    match version {
+        Some(version) if (oldest_version()..=latest_version()).contains(&version) => None,
+        Some(version) => Some(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("unsupported API version {version}"),
+        )),
+        None => Some(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("missing or invalid `{VERSION_HEADER}` header"),
+        )),
+    }
 }
 
 /// What to do with a request once its login is checked.
@@ -334,6 +360,11 @@ async fn check_login(logins: &Logins, request: Request<Incoming>) -> Checked {
         return Checked::Forward(request);
     }
 
+    if request.uri().path() == "/iam"
+        && let Some(response) = unsupported_version(&request)
+    {
+        return Checked::Answer(response);
+    }
     let (head, body) = request.into_parts();
     let mut authz_headers = head.headers.get_all(AUTHORIZATION).iter();
     let authz = authz_headers.next().and_then(|value| value.to_str().ok());

@@ -12,7 +12,7 @@ use dropshot::{
     HttpResponseUpdatedNoContent, Path as PathParams, Query as QueryParams, RequestContext,
     TypedBody, VersionPolicy, WebsocketEndpointResult, WebsocketUpgrade, api_description,
 };
-use dropshot_api_manager_types::api_versions_picky;
+use dropshot_api_manager_types::api_versions;
 use http_range_header::{SyntacticallyCorrectRange as Range, parse_range_header};
 use hyper::Response;
 use hyper::header::HeaderName;
@@ -32,15 +32,37 @@ use sush_common::keys::{KeyId, SshPublicKey};
 use sush_common::targets::SledVersion;
 use sush_common::version::VersionInfo;
 
-pub mod v0_1;
+pub mod v1;
 
-#[rustfmt::skip]
-api_versions_picky!([
-    (0, 4, 0, SESSION_SETUP),
-    (0, 3, 0, SESSION_ACCESS),
-    (0, 2, 0, JOB_RECORDS),
-    (0, 1, 0, INITIAL),
+api_versions!([
+    // WHEN CHANGING THE API (part 1 of 2):
+    //
+    // +- Pick a new semver and define it in the list below.  The list MUST
+    // |  remain sorted, which generally means that your version should go at
+    // |  the very top.
+    // |
+    // |  Duplicate this line, uncomment the *second* copy, update that copy for
+    // |  your new API version, and leave the first copy commented out as an
+    // |  example for the next person.
+    // v
+    // (next_int, IDENT),
+    (4, SESSION_SETUP),
+    (3, SESSION_ACCESS),
+    (2, JOB_RECORDS),
+    (1, INITIAL),
 ]);
+
+// WHEN CHANGING THE API (part 2 of 2):
+//
+// The call to `api_versions!` above defines constants of type
+// `semver::Version` that you can use in your Dropshot API definition to specify
+// the version when a particular endpoint was added or removed.  For example, if
+// you used:
+//
+//     (2, ADD_FOOBAR)
+//
+// Then you could use `VERSION_ADD_FOOBAR` as the version in which endpoints
+// were added or removed.
 
 pub const VERSION_HEADER: HeaderName = HeaderName::from_static("api-version");
 
@@ -110,7 +132,7 @@ pub trait SushApi {
         path = "/sessions",
         versions = ..VERSION_SESSION_ACCESS,
     }]
-    async fn session_v0_1(
+    async fn session_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
     ) -> Result<HttpResponseOk<Session>, HttpError> {
@@ -149,7 +171,7 @@ pub trait SushApi {
         path = "/sessions/{session_id}/preflight/{target}",
         versions = ..VERSION_SESSION_SETUP,
     }]
-    async fn job_preflight_v0_1(
+    async fn job_preflight_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         params: PathParams<SessionTargetParams>,
@@ -181,7 +203,7 @@ pub trait SushApi {
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         params: PathParams<SessionIdParam>,
-        body: TypedBody<v0_1::SessionStartBody>,
+        body: TypedBody<v1::SessionStartBody>,
     ) -> Result<HttpResponseUpdatedNoContent, HttpError>;
 
     /// End a support session.
@@ -291,11 +313,11 @@ pub trait SushApi {
         path = "/jobs/{job_id}/start/{target}",
         versions = ..VERSION_SESSION_SETUP,
     }]
-    async fn job_start_v0_1(
+    async fn job_start_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         params: PathParams<JobTargetParams>,
-        query: QueryParams<v0_1::JobStartParams>,
+        query: QueryParams<v1::JobStartParams>,
         body: TypedBody<SignedJob>,
     ) -> Result<HttpResponseOk<JobStarted>, HttpError>;
 
@@ -328,7 +350,7 @@ pub trait SushApi {
         path = "/jobs/{job_id}/status",
         versions = ..VERSION_JOB_RECORDS,
     }]
-    async fn job_status_v0_1(
+    async fn job_status_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         params: PathParams<JobIdParam>,
@@ -385,7 +407,7 @@ pub trait SushApi {
         path = "/jobs",
         versions = ..VERSION_JOB_RECORDS,
     }]
-    async fn job_history_v0_1(
+    async fn job_history_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         query: QueryParams<JobHistoryParams>,
@@ -624,7 +646,7 @@ pub struct JobStopParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct JobHistoryParams {
-    /// limit=0 means all jobs
+    /// Maximum number of jobs to list; 0 means a server-determined maximum.
     pub limit: u32,
     pub offset: u32,
 }
