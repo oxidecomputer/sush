@@ -585,10 +585,10 @@ async fn interactive_job() {
             .send()
             .await
     };
-    let denied = guest_attach().await.unwrap_err();
+    let not_found = guest_attach().await.unwrap_err();
     assert!(
-        matches!(denied.status(), Some(status) if status.as_u16() == 404),
-        "expected 404 Not Found, got {denied:?}"
+        matches!(not_found.status(), Some(status) if status.as_u16() == 404),
+        "expected 404 Not Found, got {not_found:?}"
     );
 
     // Grant the guest read-only access and attach.
