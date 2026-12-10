@@ -2524,6 +2524,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
+name = "iddqd"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1f53c3fc4128ab8655c9bd725c5ac1faa02a476be3871235eb679ec22f48fd"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5644,6 +5656,7 @@ dependencies = [
  "http-body-util",
  "http-range-header",
  "hyper",
+ "iddqd",
  "libc",
  "libcontract-sys",
  "lru",
