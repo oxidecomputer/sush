@@ -688,7 +688,7 @@ async fn interactive_job() {
     assert_eq!(size3, size1);
     let _playback = next_data_message(&mut stream3).await;
 
-    // The read-only guest's input is dropped: the starter's marker,
+    // The read-only guest's input is dropped: the owner's marker,
     // sent after it, echoes without it.
     let intrusion = Bytes::from("intruder input");
     stream3

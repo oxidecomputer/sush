@@ -357,7 +357,7 @@ async fn grants_outlive_sessions() {
     assert!(matches!(
         mgr.session_allow(&guest, session_id, guest.clone(), Access::ReadOnly)
             .await,
-        Err(JobError::NotSessionStarter)
+        Err(JobError::NotSessionOwner)
     ));
     mgr.session_allow(&owner, session_id, guest.clone(), Access::ReadOnly)
         .await
@@ -913,7 +913,7 @@ async fn job_stop() {
         Err(JobError::JobNotFound(_))
     ));
 
-    // Skipping it is the starter's prerogative.
+    // Skipping it is the owner's prerogative.
     session.skip_job(job_id);
     mgr.session_skip_job(&authn, session_id, job_id)
         .await
@@ -1169,7 +1169,7 @@ async fn session_stop_ends_jobs() {
 }
 
 /// A superseding session skips the old session's queued jobs and
-/// stops its running ones, so its starter inherits nothing to attach
+/// stops its running ones, so its owner inherits nothing to attach
 /// to or stop.
 #[named]
 #[tokio::test]
@@ -1723,7 +1723,7 @@ async fn cert_chain() {
 }
 
 /// Requests record the verified key that made them: the session names
-/// its starter, and queued and cancelled jobs name their actors.
+/// its owner, and queued and cancelled jobs name their actors.
 #[named]
 #[tokio::test]
 async fn attribution() {
@@ -1737,7 +1737,7 @@ async fn attribution() {
     } = session_ceremony(&mgr, &authn, 1);
     let mut session = Session::new(session_id);
 
-    // Job A begins the session, which names its starter. Job B
+    // Job A begins the session, which names its owner. Job B
     // queues behind a hole in the job chain, attributed. The executor
     // only runs the job whose id the chain expects next, and it never
     // sees B, so B stays queued until cancelled.
@@ -1888,9 +1888,9 @@ async fn job_targets() {
         .unwrap();
 }
 
-/// Attach access: strangers are refused, the starter grants and
-/// withdraws guest access mid-session, only the starter may grant, and
-/// grants from non-starters over gossip are ignored.
+/// Attach access: strangers are refused, the owner grants and
+/// withdraws guest access mid-session, only the owner may grant, and
+/// grants from non-owners over gossip are ignored.
 #[named]
 #[tokio::test]
 async fn attach_grants() {
@@ -1924,7 +1924,7 @@ async fn attach_grants() {
     .await
     .unwrap();
 
-    // The starter attaches read-write; a stranger not at all; a guest
+    // The owner attaches read-write; a stranger not at all; a guest
     // may not grant.
     let target = mgr.own_baseboard().clone();
     let attach = async |authn: KeyId| mgr.job_attachment(&authn, &job_id, &target).await;
@@ -1939,10 +1939,10 @@ async fn attach_grants() {
     assert!(matches!(
         mgr.session_allow(&guest, session_id, owner.clone(), Access::ReadOnly)
             .await,
-        Err(JobError::NotSessionStarter)
+        Err(JobError::NotSessionOwner)
     ));
 
-    // The starter grants read-only, upgrades to read-write, then
+    // The owner grants read-only, upgrades to read-write, then
     // withdraws, all mid-session.
     let granted = async |authn: KeyId, want: Option<Access>| {
         timeout(Duration::from_secs(30), async {
@@ -1974,7 +1974,7 @@ async fn attach_grants() {
         .unwrap();
     granted(guest.clone(), None).await;
 
-    // A grant whose actor is not the starter is ignored. The starter's
+    // A grant whose actor is not the owner is ignored. The owner's
     // grant of a third key, sent after it on the same handle, marks it
     // processed.
     let third_key =
@@ -2014,7 +2014,7 @@ async fn attach_grants() {
     .unwrap();
 }
 
-/// Only the session starter may stop a session, only identities with
+/// Only the session owner may stop a session, only identities with
 /// read-write access may skip or stop its jobs, a skip must name the
 /// session's next job, and other requests over gossip are ignored.
 #[named]
@@ -2069,7 +2069,7 @@ async fn skip_and_stop_need_write_access() {
     for key in [&guest, &reader, &writer] {
         assert!(matches!(
             mgr.session_stop(key, session_id).await,
-            Err(JobError::NotSessionStarter)
+            Err(JobError::NotSessionOwner)
         ));
     }
     mgr.job_stop(&writer, &confirmed, JobStopParams::default())

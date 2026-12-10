@@ -552,9 +552,9 @@ impl State {
                 if let Active { session, .. } = &self.session
                     && session.session_id() == *session_id
                 {
-                    if !self.history.is_starter(session_id, actor) {
+                    if !self.history.is_owner(session_id, actor) {
                         warn!(
-                            log, "ignoring session stop from non-starter";
+                            log, "ignoring session stop from non-owner";
                             "session_id" => %session_id, "actor" => %actor,
                         );
                     } else {
@@ -569,7 +569,7 @@ impl State {
             }
             SessionRequest::Allow(session_id, key_id, access) => {
                 match self.history.session_access_mut(session_id) {
-                    Some(session_access) if session_access.started_by() == actor => {
+                    Some(session_access) if session_access.owner() == actor => {
                         session_access.allow(key_id, *access);
                         info!(
                             log, "access allowed";
@@ -578,7 +578,7 @@ impl State {
                         );
                     }
                     Some(_) => warn!(
-                        log, "ignoring grant from non-starter";
+                        log, "ignoring grant from non-owner";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
                     None => info!(
@@ -589,7 +589,7 @@ impl State {
             }
             SessionRequest::Deny(session_id, key_id) => {
                 match self.history.session_access_mut(session_id) {
-                    Some(session_access) if session_access.started_by() == actor => {
+                    Some(session_access) if session_access.owner() == actor => {
                         session_access.deny(key_id);
                         info!(
                             log, "access denied";
@@ -597,7 +597,7 @@ impl State {
                         );
                     }
                     Some(_) => warn!(
-                        log, "ignoring denial from non-starter";
+                        log, "ignoring denial from non-owner";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
                     None => info!(
@@ -1983,25 +1983,25 @@ mod test {
 
     /// When another identity's job carries the preimage of a session
     /// that has already begun, the identity whose job began it remains
-    /// the starter.
+    /// the owner.
     #[tokio::test]
     async fn repeated_preimage_keeps_first_actor() {
         let (mut root, mut sim, preimage, mut session) = sim_with_session().await;
         let session_id = session.session_id();
-        let starter = root.key_id().clone();
+        let owner = root.key_id().clone();
         let resubmitter = self::root().key_id().clone();
 
         let first = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
         session.job_started(first.clone());
         sim.request(Request::job(
-            starter.clone(),
+            owner.clone(),
             start_first(first, preimage.clone()),
         ));
         let second = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
         sim.request(Request::job(resubmitter, start_first(second, preimage)));
         assert_eq!(
             sim.state.session.session().and_then(Session::started_by),
-            Some(&starter)
+            Some(&owner)
         );
     }
 
@@ -2156,9 +2156,9 @@ mod test {
         ));
     }
 
-    /// Only the session starter may stop a job.
+    /// A job stop from an identity without write access is ignored.
     #[tokio::test]
-    async fn stop_from_non_starter_is_ignored() {
+    async fn stop_without_write_access_is_ignored() {
         let (mut root, mut sim, preimage, session) = sim_with_session().await;
         let actor = root.key_id().clone();
         let job_id = session.next_job_id();

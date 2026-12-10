@@ -75,8 +75,8 @@ pub enum JobError {
     NoSession,
     #[error("Job `{0}` is not the session's next job")]
     NotNextJob(JobId),
-    #[error("Only the session starter may manage the session")]
-    NotSessionStarter,
+    #[error("Only the session owner may manage the session")]
+    NotSessionOwner,
     #[error("Requested operation requires read-write session access")]
     NoWriteAccess,
     #[error("Session `{0}` is no longer current, try `session attach` or `session start`")]
@@ -189,7 +189,7 @@ impl From<JobError> for HttpError {
                 ClientErrorStatusCode::TOO_MANY_REQUESTS,
                 error.to_string(),
             ),
-            NoWriteAccess | NotSessionStarter => {
+            NoWriteAccess | NotSessionOwner => {
                 HttpError::for_client_error(None, ClientErrorStatusCode::FORBIDDEN, message)
             }
             IdentityNotFound(_) | JobNotFound(_) | OutputFileMissing(_) | SessionNotFound(_) => {
