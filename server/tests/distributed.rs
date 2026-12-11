@@ -576,7 +576,7 @@ async fn session_check_admits_session_details() {
 }
 
 /// Another identity cannot begin a session with a stolen first job,
-/// because the session's details verify only over the starter's server
+/// because the session's details verify only over the owner's server
 /// nonce. A stranger's own details pass a preflight but change nothing.
 /// The sled refuses the first job of a session the active session
 /// outranks, and any verified job with details begins its session.

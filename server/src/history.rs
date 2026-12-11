@@ -17,6 +17,7 @@ use sled_hardware_types::BaseboardId;
 use sush_common::jobs::{Access, JobId, JobStatus, JobStatusMap, SessionId, VerifiedJob};
 use sush_common::keys::KeyId;
 
+use crate::authz::{Authz, Owner};
 use crate::state::QueuedJobs;
 
 /// Maximum number of historical job statuses to retain before evicting them.
@@ -145,29 +146,21 @@ impl IdOrdItem for JobEntry {
 
 #[derive(Clone, Debug)]
 pub struct SessionAccess {
-    started_by: KeyId,
+    owner: KeyId,
     grants: BTreeMap<KeyId, Access>,
 }
 
 impl SessionAccess {
-    pub fn started_by(&self) -> &KeyId {
-        &self.started_by
+    pub fn owner(&self) -> &KeyId {
+        &self.owner
     }
 
     pub fn access(&self, key_id: &KeyId) -> Option<Access> {
-        if *key_id == self.started_by {
+        if *key_id == self.owner {
             Some(Access::ReadWrite)
         } else {
             self.grants.get(key_id).copied()
         }
-    }
-
-    pub fn allow(&mut self, key_id: &KeyId, access: Access) {
-        self.grants.insert(key_id.clone(), access);
-    }
-
-    pub fn deny(&mut self, key_id: &KeyId) {
-        self.grants.remove(key_id);
     }
 }
 
@@ -224,11 +217,11 @@ impl JobHistory {
         }
     }
 
-    pub fn start_session(&mut self, session_id: SessionId, started_by: &KeyId) {
+    pub fn start_session(&mut self, session_id: SessionId, owner: &KeyId) {
         self.session_access
             .entry(session_id)
             .or_insert_with(|| SessionAccess {
-                started_by: started_by.clone(),
+                owner: owner.clone(),
                 grants: BTreeMap::new(),
             });
         self.latest_session = Some(session_id);
@@ -242,14 +235,18 @@ impl JobHistory {
         self.session_access.get(session_id)
     }
 
-    pub fn session_access_mut(&mut self, session_id: &SessionId) -> Option<&mut SessionAccess> {
-        self.session_access.get_mut(session_id)
+    /// Grant `key_id` access to the session that `authz` owns.
+    pub fn allow(&mut self, authz: &Authz<Owner, SessionId>, key_id: &KeyId, access: Access) {
+        if let Some(session) = self.session_access.get_mut(authz.target()) {
+            session.grants.insert(key_id.clone(), access);
+        }
     }
 
-    pub fn is_starter(&self, session_id: &SessionId, key_id: &KeyId) -> bool {
-        self.session_access
-            .get(session_id)
-            .is_some_and(|access| access.started_by() == key_id)
+    /// Withdraw `key_id`'s access to the session that `authz` owns.
+    pub fn deny(&mut self, authz: &Authz<Owner, SessionId>, key_id: &KeyId) {
+        if let Some(session) = self.session_access.get_mut(authz.target()) {
+            session.grants.remove(key_id);
+        }
     }
 
     pub fn job_session(&self, job_id: &JobId) -> Option<SessionId> {
@@ -561,21 +558,21 @@ mod tests {
     async fn job_access_follows_session() {
         let mut history = JobHistory::default();
         let session = SessionId::random();
-        let starter = KeyId::random();
+        let owner = KeyId::random();
         let grantee = KeyId::random();
         let stranger = KeyId::random();
         let job = JobId::random();
         history.set_job_request(&request(job, session).await, None);
-        assert_eq!(history.job_access(&job, &starter), None);
-        history.start_session(session, &starter);
-        history
-            .session_access_mut(&session)
-            .unwrap()
-            .allow(&grantee, Access::ReadOnly);
-        assert_eq!(history.job_access(&job, &starter), Some(Access::ReadWrite));
+        assert_eq!(history.job_access(&job, &owner), None);
+        history.start_session(session, &owner);
+        assert!(Authz::owner(&history, &stranger, session).is_err());
+        let authz = Authz::owner(&history, &owner, session).unwrap();
+        history.allow(&authz, &grantee, Access::ReadOnly);
+        assert_eq!(history.job_access(&job, &owner), Some(Access::ReadWrite));
         assert_eq!(history.job_access(&job, &grantee), Some(Access::ReadOnly));
         assert_eq!(history.job_access(&job, &stranger), None);
-        history.session_access_mut(&session).unwrap().deny(&grantee);
+        assert!(Authz::owner(&history, &grantee, session).is_err());
+        history.deny(&authz, &grantee);
         assert_eq!(history.job_access(&job, &grantee), None);
     }
 
@@ -583,22 +580,22 @@ mod tests {
     fn skipped_job_follows_session() {
         let mut history = JobHistory::default();
         let session = SessionId::random();
-        let starter = KeyId::random();
+        let owner = KeyId::random();
         let job = JobId::random();
-        history.start_session(session, &starter);
+        history.start_session(session, &owner);
         history.set_skipped(&job, session);
-        assert_eq!(history.job_access(&job, &starter), Some(Access::ReadWrite));
+        assert_eq!(history.job_access(&job, &owner), Some(Access::ReadWrite));
     }
 
     #[test]
-    fn restarted_session_keeps_starter() {
+    fn restarted_session_keeps_owner() {
         let mut history = JobHistory::default();
         let session = SessionId::random();
-        let starter = KeyId::random();
-        history.start_session(session, &starter);
+        let owner = KeyId::random();
+        history.start_session(session, &owner);
         history.start_session(session, &KeyId::random());
         assert_eq!(
-            history.session_access(&session).unwrap().access(&starter),
+            history.session_access(&session).unwrap().access(&owner),
             Some(Access::ReadWrite)
         );
     }
