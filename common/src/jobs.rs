@@ -31,16 +31,14 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct JobId = Truncated;
+    pub struct JobId = Codephrase88;
 }
 
 impl slog::Value for JobId {
@@ -66,16 +64,14 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
         Eq,
         Hash,
         JsonSchema,
         Ord,
         PartialEq,
         PartialOrd,
-        Serialize,
     )]
-    pub struct SessionId = Truncated;
+    pub struct SessionId = Codephrase88;
 }
 
 impl SessionId {
@@ -131,8 +127,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -140,7 +134,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionClientNonce = Truncated;
+    pub struct SessionClientNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -149,8 +143,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -158,7 +150,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionServerNonce = Truncated;
+    pub struct SessionServerNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -167,8 +159,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -176,7 +166,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSushNonce = Truncated;
+    pub struct SessionSushNonce = Codephrase88;
 }
 
 impl SessionSushNonce {
@@ -199,8 +189,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -208,7 +196,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSignerNonce = Truncated;
+    pub struct SessionSignerNonce = Codephrase88;
 }
 
 codephrase_newtype! {
@@ -220,8 +208,6 @@ codephrase_newtype! {
     #[derive(
         Copy,
         Clone,
-        Deserialize,
-        Serialize,
         JsonSchema,
         Eq,
         PartialEq,
@@ -229,7 +215,7 @@ codephrase_newtype! {
         PartialOrd,
         Hash,
     )]
-    pub struct SessionSeq = Short;
+    pub struct SessionSeq = Codephrase44;
 }
 
 #[derive(Debug, Error)]
@@ -255,7 +241,7 @@ impl SessionSeq {
     }
 
     pub fn as_unix_millis(&self) -> u64 {
-        self.0.to_u64().expect("a sequence number is four words")
+        self.0.to_u64()
     }
 }
 
@@ -263,7 +249,7 @@ impl SessionSeq {
 pub enum LastJob {
     #[default]
     None,
-    Some(SignedJob),
+    Some(Box<SignedJob>),
     Burned(JobId),
     Resumed(JobId),
 }
@@ -311,7 +297,7 @@ impl Session {
     }
 
     pub fn job_started(&mut self, job: SignedJob) {
-        self.last_job = LastJob::Some(job)
+        self.last_job = LastJob::Some(Box::new(job))
     }
 
     pub fn next_job_id(&self) -> JobId {
@@ -894,11 +880,7 @@ mod test {
         );
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(&seq, &mut bytes).unwrap();
-        assert_eq!(
-            hex::encode(&bytes),
-            "5820000000000000000000000000000000000000000000000000\
-             00000199c82cc000"
-        );
+        assert_eq!(hex::encode(&bytes), "4800000199c82cc000");
         assert_eq!(
             ciborium::de::from_reader::<SessionSeq, _>(bytes.as_slice()).unwrap(),
             seq
@@ -915,19 +897,19 @@ mod test {
     #[test]
     fn pin_sush_nonce_compute() {
         let nonce = SessionSushNonce::compute(
-            SessionClientNonce::from_be_bytes([0x11; 32]),
-            SessionServerNonce::from_be_bytes([0x22; 32]),
+            SessionClientNonce::from_be_bytes([0x11; 16]),
+            SessionServerNonce::from_be_bytes([0x22; 16]),
         );
         assert_eq!(
             nonce.to_string(),
-            "shop-adapt-belt-pulse-order-try-local-record"
+            "clinic-reform-stem-wise-fox-pioneer-waste-advice"
         );
 
         // The field labels separate the operands: swapping the
         // inputs changes the nonce.
         let swapped = SessionSushNonce::compute(
-            SessionClientNonce::from_be_bytes([0x22; 32]),
-            SessionServerNonce::from_be_bytes([0x11; 32]),
+            SessionClientNonce::from_be_bytes([0x22; 16]),
+            SessionServerNonce::from_be_bytes([0x11; 16]),
         );
         assert_ne!(nonce, swapped);
     }
@@ -972,7 +954,7 @@ mod test {
         );
         assert_eq!(
             hex::encode(request.to_be_signed()),
-            "d4113979cbe6960081753fd91c8a636601dd6b8edd839dcb83fe3c60adaed7fa"
+            "9186688b5c3ecb27f5bd48b01417463d4fbd041ca25e7b0b7c0865cc9c11a67a"
         );
 
         let interactive = JobStartRequest::new(

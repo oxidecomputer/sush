@@ -1199,7 +1199,7 @@ impl State {
                                     job: job_id,
                                     successor: session
                                         .session_id()
-                                        .next_job_id(&LastJob::Some((*request).clone())),
+                                        .next_job_id(&LastJob::Some(Box::new((*request).clone()))),
                                     status: None,
                                 },
                             })));

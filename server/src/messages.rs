@@ -408,8 +408,8 @@ mod wire_format {
                 actor(),
                 SessionRequest::Start(SessionPreimage {
                     baseboard: baseboard.clone(),
-                    sush_nonce: SessionSushNonce::from_be_bytes([0x11; 32]),
-                    signer_nonce: SessionSignerNonce::from_be_bytes([0x22; 32]),
+                    sush_nonce: SessionSushNonce::from_be_bytes([0x11; 16]),
+                    signer_nonce: SessionSignerNonce::from_be_bytes([0x22; 16]),
                     seq: SessionSeq::from_unix_millis(1_760_000_000_000).unwrap(),
                 }),
             )),
