@@ -190,9 +190,10 @@ impl Logins {
         request: (&str, &str),
     ) -> Result<Identity, LoginError> {
         let authz = authz.ok_or(LoginError::MissingAuthorization)?;
-        let Authn::Bound(BoundCredentials { key_id, signature }) = authz.parse()? else {
+        let Authn::Bound(credentials) = authz.parse()? else {
             return Err(LoginError::InitialOutsideLogin);
         };
+        let BoundCredentials { key_id, signature } = *credentials;
         let proof = signature.ok_or(LoginError::NotLoggedIn)?;
         let mut identities = self.identities.lock().await;
         let cache_key = (key_id.clone(), proof.nonce.clone());

@@ -43,7 +43,16 @@ use crate::spawn::{JobChild, PosixSpawn, SpawnStdio};
 pub const DEFAULT_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 pub const DEFAULT_TERM: &str = "vt100";
 
-const BASH: &str = "/usr/bin/bash";
+// On NixOS /usr/bin/bash doesn't exist, and we need to override it for Sush to be able to spawn
+// jobs. We require both setting the environment variable and a --cfg to prevent any accidental
+// change of this outside of NixOS. The variable is set by flake.nix at the root of the project.
+const BASH: &str = match option_env!("SUSH_OVERRIDE_BIN_BASH") {
+    #[cfg(sush_insecure_allow_bin_override)]
+    Some(bin) => bin,
+    #[cfg(not(sush_insecure_allow_bin_override))]
+    Some(_) => panic!("--cfg sush_insecure_allow_bin_override is not set"),
+    None => "/usr/bin/bash",
+};
 
 /// A bash script that sets a job's soft limits and then execs the job
 /// in `$BASH`, the bash running the script. posix_spawn cannot set

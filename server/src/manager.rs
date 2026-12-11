@@ -256,8 +256,12 @@ impl JobManager {
 
     // Session management.
 
-    pub fn session(&self, _authn: &KeyId) -> Option<Session> {
-        self.state.borrow().session().cloned()
+    /// Return the active session if `authn` has access to it.
+    pub fn session(&self, authn: &KeyId) -> Option<Session> {
+        match self.session_view(authn)? {
+            SessionView::Visible(session) => Some(*session),
+            SessionView::Hidden(_) => None,
+        }
     }
 
     pub fn session_view(&self, authn: &KeyId) -> Option<SessionView> {
