@@ -6,12 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::read;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use dropshot::{ConfigDropshot, ServerBuilder};
+use dropshot::ServerBuilder;
 use function_name::named;
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -50,16 +49,12 @@ use sush_proxy::{ProxyServer, Targets, platform_tls};
 use sush_server::{ApiServer, JobError};
 
 use crate::test_utils::{
-    SignJobRequest as _, authz, http_session_ceremony, manager_and_test_root, test_baseboard_id,
-    test_logger, test_pki, vouched_proxy_pems,
+    SignJobRequest as _, authz, dropshot_config, http_session_ceremony, manager_and_test_root,
+    test_baseboard_id, test_logger, test_pki, vouched_proxy_pems,
 };
 use sush_common::keys::KeyId;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-fn local_addr() -> SocketAddr {
-    "127.0.0.1:0".parse().unwrap()
-}
 
 #[named]
 #[test]
@@ -69,10 +64,7 @@ async fn client_server() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -176,10 +168,7 @@ async fn v1_status_maps() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -253,10 +242,7 @@ async fn old_client_session_start_is_refused() {
     let (mgr, _root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -301,10 +287,7 @@ async fn client_proxy_server() {
     let login = SshEphemeralSigner::new();
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -317,7 +300,7 @@ async fn client_proxy_server() {
     let shutdown_proxy = CancellationToken::new();
     let proxy = ProxyServer::start(
         &log,
-        local_addr(),
+        "127.0.0.1:0".parse().unwrap(),
         None,
         targets,
         None,
@@ -541,10 +524,7 @@ async fn interactive_job() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -819,12 +799,7 @@ async fn streaming_job() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            // The payload might go over 1MB (the default max body size).
-            default_request_body_max_bytes: 10 * 1024,
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -955,10 +930,7 @@ async fn streaming_job_linger() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -1079,10 +1051,7 @@ async fn client_tunnels_through_nexus() {
     let login = SshEphemeralSigner::new();
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -1094,7 +1063,7 @@ async fn client_tunnels_through_nexus() {
     let shutdown_proxy = CancellationToken::new();
     let proxy = ProxyServer::start(
         &log,
-        local_addr(),
+        "127.0.0.1:0".parse().unwrap(),
         Some(tls),
         targets,
         None,

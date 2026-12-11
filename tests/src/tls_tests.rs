@@ -8,11 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{read, read_to_string};
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
-use dropshot::{ConfigDropshot, HttpServer, ServerBuilder};
+use dropshot::{HttpServer, ServerBuilder};
 use function_name::named;
 use slog::Logger;
 use sprockets_tls_test_utils::{
@@ -35,14 +34,10 @@ use sush_proxy::{ProxyServer, Sleds, Targets, platform_tls};
 use sush_server::{ApiServer, JobManager};
 
 use crate::test_utils::{
-    authz, crafted_proxy_pems, manager_and_test_root, test_baseboard_id, test_logger, test_pki,
-    vouched_proxy_pems,
+    authz, crafted_proxy_pems, dropshot_config, manager_and_test_root, test_baseboard_id,
+    test_logger, test_pki, vouched_proxy_pems,
 };
 use sush_common::ssh_keys::SshEphemeralSigner;
-
-fn local_addr() -> SocketAddr {
-    "127.0.0.1:0".parse().unwrap()
-}
 
 /// A full server behind a TLS proxy serving the given key and chain.
 struct ProxiedServer {
@@ -60,10 +55,7 @@ impl ProxiedServer {
         let (mgr, _root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
         let api = api_description::<ApiServer>().unwrap();
         let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-            .config(ConfigDropshot {
-                bind_address: local_addr(),
-                ..Default::default()
-            })
+            .config(dropshot_config())
             .version_policy(version_policy())
             .start()
             .expect("failed to start server");
@@ -73,7 +65,7 @@ impl ProxiedServer {
         let shutdown_proxy = CancellationToken::new();
         let proxy = ProxyServer::start(
             &log,
-            local_addr(),
+            "127.0.0.1:0".parse().unwrap(),
             Some(tls),
             targets,
             None,

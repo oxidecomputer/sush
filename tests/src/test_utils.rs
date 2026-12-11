@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use camino::{Utf8Path, Utf8PathBuf};
+use dropshot::ConfigDropshot;
 use ed25519_dalek::pkcs8::DecodePrivateKey as _;
 use ed25519_dalek::{Signer as _, SigningKey};
 use futures::TryStreamExt as _;
@@ -390,4 +391,13 @@ pub async fn authz<E>(
         .unwrap()
         .into_inner();
     (identity, Authz::new(credentials, request_key))
+}
+
+pub fn dropshot_config() -> ConfigDropshot {
+    ConfigDropshot {
+        bind_address: "127.0.0.1:0".parse().unwrap(),
+        // The payload might go over 1MB (the default max body size).
+        default_request_body_max_bytes: 10 * 1024 * 1024,
+        ..Default::default()
+    }
 }
