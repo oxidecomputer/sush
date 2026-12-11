@@ -157,7 +157,7 @@
           {
             "in": "query",
             "name": "limit",
-            "description": "limit=0 means all jobs",
+            "description": "Maximum number of jobs to list; 0 means a server-determined maximum.",
             "schema": {
               "type": "integer",
               "format": "uint32",
