@@ -390,7 +390,7 @@ impl JobManager {
 
     pub async fn session_stop(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
         self.currency_check(session_id)?;
-        let authz = Authz::owner(&self.state.borrow(), authn, session_id)?;
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
         self.session_request(&authz, SessionRequest::Stop).await
     }
 
@@ -403,7 +403,7 @@ impl JobManager {
         job_id: JobId,
     ) -> Result<(), JobError> {
         self.currency_check(session_id)?;
-        let authz = Authz::write(&self.state.borrow(), authn, session_id, None)?;
+        let authz = Authz::write(self.state.borrow().history(), authn, session_id, None)?;
         if let Some(session) = self.session(authn)
             && session.next_job_id() != job_id
         {
@@ -431,7 +431,7 @@ impl JobManager {
         key_id: KeyId,
         access: Access,
     ) -> Result<(), JobError> {
-        let authz = Authz::owner(&self.state.borrow(), authn, session_id)?;
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
         self.session_request(&authz, |session_id| {
             SessionRequest::Allow(session_id, key_id, access)
         })
@@ -444,7 +444,7 @@ impl JobManager {
         session_id: SessionId,
         key_id: KeyId,
     ) -> Result<(), JobError> {
-        let authz = Authz::owner(&self.state.borrow(), authn, session_id)?;
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
         self.session_request(&authz, |session_id| {
             SessionRequest::Deny(session_id, key_id)
         })
@@ -526,7 +526,7 @@ impl JobManager {
         preimage: Option<&SessionPreimage>,
     ) -> Result<(Authz<Write, SessionId>, BTreeSet<BaseboardId>), JobError> {
         self.session_check(session_id, preimage)?;
-        let authz = Authz::write(&self.state.borrow(), authn, session_id, preimage)?;
+        let authz = Authz::write(self.state.borrow().history(), authn, session_id, preimage)?;
         Ok((authz, self.reachable_targets(target)?))
     }
 
@@ -567,7 +567,7 @@ impl JobManager {
         job_id: &JobId,
     ) -> Result<JobStatusMap, JobError> {
         let state = self.state.borrow();
-        let (_authz, _access) = Authz::read(&state, authn, job_id)?;
+        let (_authz, _access) = Authz::read(state.history(), authn, job_id)?;
         state
             .get_job_status(job_id)
             .cloned()
@@ -576,7 +576,7 @@ impl JobManager {
 
     pub async fn job_record(&self, authn: &KeyId, job_id: &JobId) -> Result<JobRecord, JobError> {
         let state = self.state.borrow();
-        let (_authz, _access) = Authz::read(&state, authn, job_id)?;
+        let (_authz, _access) = Authz::read(state.history(), authn, job_id)?;
         let status = state
             .get_job_status(job_id)
             .ok_or_else(|| JobError::JobNotFound(*job_id))?;
@@ -597,7 +597,7 @@ impl JobManager {
         stream: JobOutputStream,
         range: Option<Range>,
     ) -> Result<JobOutputFileStream, JobError> {
-        let (_authz, _access) = Authz::read(&self.state.borrow(), authn, job_id)?;
+        let (_authz, _access) = Authz::read(self.state.borrow().history(), authn, job_id)?;
         if self.own_baseboard() == target
             && self
                 .state
@@ -621,7 +621,7 @@ impl JobManager {
         job_id: &JobId,
         target: &BaseboardId,
     ) -> Result<(SocketSender, Access), JobError> {
-        let (_authz, access) = Authz::read(&self.state.borrow(), authn, job_id)?;
+        let (_authz, access) = Authz::read(self.state.borrow().history(), authn, job_id)?;
         if self.own_baseboard() == target
             && let Some(attachment) = self.state.borrow().get_attachment(job_id)
         {

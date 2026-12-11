@@ -17,6 +17,7 @@ use sled_hardware_types::BaseboardId;
 use sush_common::jobs::{Access, JobId, JobStatus, JobStatusMap, SessionId, VerifiedJob};
 use sush_common::keys::KeyId;
 
+use crate::authz::{Authz, Owner};
 use crate::state::QueuedJobs;
 
 /// Maximum number of historical job statuses to retain before evicting them.
@@ -161,14 +162,6 @@ impl SessionAccess {
             self.grants.get(key_id).copied()
         }
     }
-
-    pub fn allow(&mut self, key_id: &KeyId, access: Access) {
-        self.grants.insert(key_id.clone(), access);
-    }
-
-    pub fn deny(&mut self, key_id: &KeyId) {
-        self.grants.remove(key_id);
-    }
 }
 
 impl JobHistory {
@@ -242,14 +235,18 @@ impl JobHistory {
         self.session_access.get(session_id)
     }
 
-    pub fn session_access_mut(&mut self, session_id: &SessionId) -> Option<&mut SessionAccess> {
-        self.session_access.get_mut(session_id)
+    /// Grant `key_id` access to the session that `authz` owns.
+    pub fn allow(&mut self, authz: &Authz<Owner, SessionId>, key_id: &KeyId, access: Access) {
+        if let Some(session) = self.session_access.get_mut(authz.target()) {
+            session.grants.insert(key_id.clone(), access);
+        }
     }
 
-    pub fn is_owner(&self, session_id: &SessionId, key_id: &KeyId) -> bool {
-        self.session_access
-            .get(session_id)
-            .is_some_and(|access| access.owner() == key_id)
+    /// Withdraw `key_id`'s access to the session that `authz` owns.
+    pub fn deny(&mut self, authz: &Authz<Owner, SessionId>, key_id: &KeyId) {
+        if let Some(session) = self.session_access.get_mut(authz.target()) {
+            session.grants.remove(key_id);
+        }
     }
 
     pub fn job_session(&self, job_id: &JobId) -> Option<SessionId> {
@@ -568,14 +565,14 @@ mod tests {
         history.set_job_request(&request(job, session).await, None);
         assert_eq!(history.job_access(&job, &owner), None);
         history.start_session(session, &owner);
-        history
-            .session_access_mut(&session)
-            .unwrap()
-            .allow(&grantee, Access::ReadOnly);
+        assert!(Authz::owner(&history, &stranger, session).is_err());
+        let authz = Authz::owner(&history, &owner, session).unwrap();
+        history.allow(&authz, &grantee, Access::ReadOnly);
         assert_eq!(history.job_access(&job, &owner), Some(Access::ReadWrite));
         assert_eq!(history.job_access(&job, &grantee), Some(Access::ReadOnly));
         assert_eq!(history.job_access(&job, &stranger), None);
-        history.session_access_mut(&session).unwrap().deny(&grantee);
+        assert!(Authz::owner(&history, &grantee, session).is_err());
+        history.deny(&authz, &grantee);
         assert_eq!(history.job_access(&job, &grantee), None);
     }
 
