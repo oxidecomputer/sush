@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Oxide Support Shell",
-    "version": "1.0.0"
+    "version": "3.0.0"
   },
   "paths": {
     "/certs/{key_id}": {
@@ -180,13 +180,10 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Array_of_Map_of_JobStatus",
+                  "title": "Array_of_JobRecord",
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "$ref": "#/components/schemas/JobStatus"
-                    }
+                    "$ref": "#/components/schemas/JobRecord"
                   }
                 }
               }
@@ -431,7 +428,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Signed_for_JobStartRequest"
+                "$ref": "#/components/schemas/Signed_for_JobStartRequest_and_SignedWithX509"
               }
             }
           },
@@ -494,11 +491,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "title": "Map_of_JobStatus",
-                  "type": "object",
-                  "additionalProperties": {
-                    "$ref": "#/components/schemas/JobStatus"
-                  }
+                  "$ref": "#/components/schemas/JobRecord"
                 }
               }
             }
@@ -599,9 +592,10 @@
         }
       }
     },
-    "/sessions": {
+    "/session": {
       "get": {
         "summary": "Get the current session from this server's point of view.",
+        "description": "Full information about a session (who started it, its last job, etc) is available only to the identity that started it and identities to whom they have granted access.",
         "operationId": "session",
         "parameters": [
           {
@@ -619,7 +613,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Session"
+                  "$ref": "#/components/schemas/SessionView"
                 }
               }
             }
@@ -637,7 +631,7 @@
       "post": {
         "summary": "Grant an identity access to a session.",
         "description": "Only the identity that started the session may grant access.",
-        "operationId": "session_allow_attach",
+        "operationId": "session_allow",
         "parameters": [
           {
             "in": "header",
@@ -689,7 +683,7 @@
       "post": {
         "summary": "Withdraw access to a session.",
         "description": "Only the identity that started the session may withdraw access. Already attached connections are not affected.",
-        "operationId": "session_deny_attach",
+        "operationId": "session_deny",
         "parameters": [
           {
             "in": "header",
@@ -1030,38 +1024,73 @@
           "serial_number"
         ]
       },
-      "EccR": {
+      "Ecc256R": {
         "description": "The first half of a 256 bit elliptic-curve signature: the scalar `r` of an ECDSA pair, or the encoded point `R` of an Ed25519 signature. It is carried as an opaque 256 bit value to which only the signature algorithm assigns meaning.",
         "type": "string"
       },
-      "EccS": {
-        "description": "The second half of a 256 bit elliptic-curve signature: the scalar `s` of an ECDSA pair, or the little-endian scalar `S` of an Ed25519 signature. It is carried as an opaque 256 bit value like [`EccR`].",
+      "Ecc256S": {
+        "description": "The second half of a 256 bit elliptic-curve signature: the scalar `s` of an ECDSA pair, or the little-endian scalar `S` of an Ed25519 signature. It is carried as an opaque 256 bit value like [`Ecc256R`].",
+        "type": "string"
+      },
+      "Ecc384R": {
+        "description": "The first half of a 384 bit elliptic-curve signature: the scalar `r` of an ECDSA pair. It is carried as an opaque 384 bit value to which only the signature algorithm assigns meaning.",
+        "type": "string"
+      },
+      "Ecc384S": {
+        "description": "The second half of a 384 bit elliptic-curve signature: the scalar `s` of an ECDSA pair. It is carried as an opaque 384 bit value like [`EccR`].",
         "type": "string"
       },
       "EncodedSignature": {
-        "description": "Code phrase encoded signature.\n\nThe decoded phrases `r` and `s` together comprise a signature _(r, s)_ over a 256 bit elliptic curve.\n\nThe `flags` and `counter` parameters are for the [`SK-*` family of SSH public keys](https://cvsweb.openbsd.org/src/usr.bin/ssh/PROTOCOL.u2f?annotate=HEAD). They should be set to 0 for other key types.",
-        "type": "object",
-        "properties": {
-          "counter": {
-            "type": "integer",
-            "format": "uint32",
-            "minimum": 0
+        "description": "Code phrase encoded signature.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "p384": {
+                "type": "object",
+                "properties": {
+                  "r": {
+                    "$ref": "#/components/schemas/Ecc384R"
+                  },
+                  "s": {
+                    "$ref": "#/components/schemas/Ecc384S"
+                  }
+                },
+                "required": [
+                  "r",
+                  "s"
+                ]
+              }
+            },
+            "required": [
+              "p384"
+            ],
+            "additionalProperties": false
           },
-          "flags": {
-            "type": "integer",
-            "format": "uint8",
-            "minimum": 0
-          },
-          "r": {
-            "$ref": "#/components/schemas/EccR"
-          },
-          "s": {
-            "$ref": "#/components/schemas/EccS"
+          {
+            "type": "object",
+            "properties": {
+              "ed25519": {
+                "type": "object",
+                "properties": {
+                  "r": {
+                    "$ref": "#/components/schemas/Ecc256R"
+                  },
+                  "s": {
+                    "$ref": "#/components/schemas/Ecc256S"
+                  }
+                },
+                "required": [
+                  "r",
+                  "s"
+                ]
+              }
+            },
+            "required": [
+              "ed25519"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "r",
-          "s"
         ]
       },
       "Error": {
@@ -1160,6 +1189,31 @@
         "enum": [
           "stdout",
           "stderr"
+        ]
+      },
+      "JobRecord": {
+        "description": "What's known about a job.",
+        "type": "object",
+        "properties": {
+          "request": {
+            "nullable": true,
+            "description": "The signed job request, or `None` if it is unknown (e.g., the job was skipped).",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Signed_for_JobStartRequest_and_SignedWithX509"
+              }
+            ]
+          },
+          "status": {
+            "description": "The fate of the job, as much as is known via gossip.",
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JobStatus"
+            }
+          }
+        },
+        "required": [
+          "status"
         ]
       },
       "JobStartRequest": {
@@ -1405,7 +1459,7 @@
             "type": "object",
             "properties": {
               "Some": {
-                "$ref": "#/components/schemas/Signed_for_JobStartRequest"
+                "$ref": "#/components/schemas/Signed_for_JobStartRequest_and_SignedWithX509"
               }
             },
             "required": [
@@ -1645,7 +1699,36 @@
           "signer_nonce"
         ]
       },
-      "Signed_for_JobStartRequest": {
+      "SessionView": {
+        "description": "A possibly-restricted view of a session.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "visible": {
+                "$ref": "#/components/schemas/Session"
+              }
+            },
+            "required": [
+              "visible"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "hidden": {
+                "$ref": "#/components/schemas/SessionId"
+              }
+            },
+            "required": [
+              "hidden"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Signed_for_JobStartRequest_and_SignedWithX509": {
         "description": "A signed envelope around some data.",
         "type": "object",
         "properties": {
