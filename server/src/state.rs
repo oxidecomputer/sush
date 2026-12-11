@@ -734,11 +734,7 @@ impl State {
             JobRequest::Start(signed, params, sleds, preimage) => {
                 // Verify the job signature.
                 let job = match self.certs.verify(signed) {
-                    Ok(job) => {
-                        self.history
-                            .set_job_request(&job, self.session.queued_jobs());
-                        job
-                    }
+                    Ok(job) => job,
                     Err(error) => {
                         warn!(
                             log, "refusing unverified job";
@@ -772,6 +768,8 @@ impl State {
                         );
                         return outputs;
                     };
+                    self.history
+                        .set_job_request(&job, self.session.queued_jobs());
                     let queued = QueuedJob {
                         job,
                         params: params.clone(),
@@ -781,6 +779,8 @@ impl State {
                     self.enqueue_job(log, now, queued, actor);
                     outputs.extend(self.release_ready_jobs(log, now, network));
                 } else {
+                    self.history
+                        .set_job_request(&job, self.session.queued_jobs());
                     let job_id = *signed.job_id();
                     warn!(
                         log, "skipping job for inactive session";
