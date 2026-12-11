@@ -432,7 +432,7 @@ mod tests {
     use std::time::Duration;
 
     use sush_common::jobs::{JobMode, JobStartRequest, ProcessError, SessionId, SkipReason};
-    use sush_common::keys::{EphemeralKey, KeyType, Signer as _};
+    use sush_common::keys::{CertificateUsage, EphemeralKey, KeyType, Signer as _};
     use sush_common::targets::Target;
     use x509_cert::time::Validity;
 
@@ -445,6 +445,7 @@ mod tests {
                 .parse()
                 .unwrap(),
             Validity::from_now(Duration::from_secs(60)).unwrap(),
+            CertificateUsage::SushJob,
         )
         .unwrap();
         let cert = root.cert().clone();

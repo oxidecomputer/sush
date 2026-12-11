@@ -9,7 +9,9 @@ use x509_cert::Certificate;
 use x509_cert::der::Encode as _;
 
 use sush_common::jobs::{SignedJob, VerifiedJob};
-use sush_common::keys::{KeyError, KeyId, Signature};
+use sush_common::keys::{
+    CertificateUsage, KeyError, KeyId, Signature, certificate_usages_from_cert,
+};
 
 /// Trust anchors for signed job request signatures.
 #[derive(Debug)]
@@ -23,6 +25,7 @@ pub struct Certificates {
 struct Anchor {
     key_id: KeyId,
     cert: Certificate,
+    usages: Vec<CertificateUsage>,
     parent: Option<KeyId>,
 }
 
@@ -57,13 +60,23 @@ impl Certificates {
                         parent.cert.tbs_certificate.subject == cert.tbs_certificate.issuer
                     })
                     .ok_or_else(|| KeyError::UnanchoredCert(key_id.clone()))?;
+
+                if !parent.usages.contains(&CertificateUsage::CA) {
+                    return Err(KeyError::WrongCertificateUsage(
+                        parent.cert.tbs_certificate.subject.to_string(),
+                        CertificateUsage::CA,
+                    ));
+                }
+
                 signature
                     .verify_with_spki(&tbs, &parent.cert.tbs_certificate.subject_public_key_info)?;
                 Some(parent.key_id.clone())
             };
+
             trusted.insert_overwrite(Anchor {
                 key_id,
                 cert: cert.clone(),
+                usages: certificate_usages_from_cert(cert)?,
                 parent,
             });
         }
@@ -84,6 +97,7 @@ impl Certificates {
                 .anchors
                 .get(&key_id)
                 .ok_or(KeyError::MissingCert(key_id))?;
+
             chain.push(cert.clone());
             next = parent.clone();
         }
@@ -93,10 +107,18 @@ impl Certificates {
 
     /// Verify a job signature against its signing certificate.
     pub fn verify(&self, job: &SignedJob) -> Result<VerifiedJob, KeyError> {
-        let Anchor { cert, .. } = self
+        let Anchor { cert, usages, .. } = self
             .anchors
             .get(job.key_id())
             .ok_or_else(|| KeyError::MissingCert(job.key_id().to_owned()))?;
+
+        if !usages.contains(&CertificateUsage::SushJob) {
+            return Err(KeyError::WrongCertificateUsage(
+                cert.tbs_certificate.subject.to_string(),
+                CertificateUsage::SushJob,
+            ));
+        }
+
         job.clone().verify_with_cert(cert)
     }
 }
@@ -117,7 +139,13 @@ mod tests {
 
     fn root(name: &str) -> EphemeralKey {
         let subject = format!("CN={name},O=Oxide Computer Company,C=US");
-        EphemeralKey::new_root(KeyType::P384, subject.parse().unwrap(), validity()).unwrap()
+        EphemeralKey::new_root(
+            KeyType::P384,
+            subject.parse().unwrap(),
+            validity(),
+            CertificateUsage::CA,
+        )
+        .unwrap()
     }
 
     async fn child(parent: &mut EphemeralKey, name: &str) -> EphemeralKey {
@@ -129,6 +157,7 @@ mod tests {
             subject.parse().unwrap(),
             issuer,
             validity(),
+            CertificateUsage::SushJob,
             parent,
             algorithm,
         )

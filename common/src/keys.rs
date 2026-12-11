@@ -32,13 +32,17 @@ use serde::{Deserialize, Serialize};
 use signature::Verifier;
 use ssh_key::Error as SshKeyError;
 use thiserror::Error;
-use x509_cert::der::Encode as _;
 use x509_cert::der::asn1::{Any, BitString, OctetString};
 use x509_cert::der::oid::ObjectIdentifier;
+use x509_cert::der::oid::db::rfc5280::{
+    ID_CE_BASIC_CONSTRAINTS, ID_CE_EXT_KEY_USAGE, ID_CE_KEY_USAGE,
+};
 use x509_cert::der::oid::db::rfc5912::{ECDSA_WITH_SHA_384, ID_EC_PUBLIC_KEY, SECP_384_R_1};
 use x509_cert::der::oid::db::rfc8410::ID_ED_25519;
 use x509_cert::der::pem::{LineEnding, PemLabel as _, encode_string as pem_encode};
-use x509_cert::ext::Extension;
+use x509_cert::der::{Decode as _, Encode as _};
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, KeyUsages};
+use x509_cert::ext::{AsExtension as _, Extension};
 use x509_cert::name::Name;
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfo};
@@ -538,6 +542,71 @@ impl SigningKey {
     }
 }
 
+/// What the certificate can be used for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateUsage {
+    /// Sign other certificates.
+    CA,
+    /// Sign job requests coming from the online signing service.
+    SushJob,
+    /// The certificate contains a Sush voucher.
+    SushVoucher,
+}
+
+pub fn certificate_usages_from_cert(cert: &Certificate) -> Result<Vec<CertificateUsage>, KeyError> {
+    let mut usages = Vec::new();
+
+    // Some checks have to be deferred to after the loop.
+    let mut has_ca = false;
+    let mut has_key_cert_sign = false;
+    let mut has_explicit_usages = false;
+    let mut has_voucher_ext = false;
+
+    for extension in cert.tbs_certificate.extensions.iter().flatten() {
+        match (extension.extn_id, extension.critical) {
+            (ID_CE_BASIC_CONSTRAINTS, true) => {
+                let parsed = BasicConstraints::from_der(extension.extn_value.as_bytes())?;
+                if parsed.ca {
+                    has_ca = true;
+                }
+            }
+            (ID_CE_KEY_USAGE, true) => {
+                let parsed = KeyUsage::from_der(extension.extn_value.as_bytes())?;
+                if parsed.key_cert_sign() {
+                    has_key_cert_sign = true;
+                }
+                has_explicit_usages = true;
+            }
+            (ID_CE_EXT_KEY_USAGE, true) => {
+                let parsed = ExtendedKeyUsage::from_der(extension.extn_value.as_bytes())?;
+                if parsed.0.contains(&SUSH_JOB_EXT_KEY_USAGE) {
+                    usages.push(CertificateUsage::SushJob);
+                }
+                has_explicit_usages = true;
+            }
+            (VOUCHER_OID, true) => has_voucher_ext = true,
+            (oid, true) => {
+                return Err(KeyError::UnknownCriticalExtension(
+                    cert.tbs_certificate.subject.to_string(),
+                    oid,
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if has_ca && has_key_cert_sign {
+        usages.push(CertificateUsage::CA);
+    }
+    if !has_explicit_usages && has_voucher_ext {
+        usages.push(CertificateUsage::SushVoucher);
+    }
+    Ok(usages)
+}
+
+const SUSH_JOB_EXT_KEY_USAGE: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57551.2.2");
+
 /// A signature in a trenchcoat; see RFD 620 §4.6.2.1. Allocated in OANA.
 pub const VOUCHER_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57551.3.1");
 
@@ -567,9 +636,10 @@ impl EphemeralKey {
         key_type: KeyType,
         subject: Name,
         validity: Validity,
+        usage: CertificateUsage,
     ) -> Result<Self, KeyError> {
         let key = SigningKey::new(key_type);
-        let cert = Self::self_signed_cert(&key, subject, validity)?;
+        let cert = Self::self_signed_cert(&key, subject, validity, usage)?;
         let key_id = KeyId::try_from(&cert)?;
         Signature::try_from(&cert)?.verify_with_spki(
             &cert.tbs_certificate.to_der()?,
@@ -590,6 +660,7 @@ impl EphemeralKey {
         subject: Name,
         issuer: Name,
         validity: Validity,
+        usage: CertificateUsage,
         signature_algorithm: AlgorithmIdentifierOwned,
         sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, E>,
     ) -> Result<Self, KeyError> {
@@ -601,7 +672,8 @@ impl EphemeralKey {
             subject,
             issuer,
             validity,
-        );
+            usage,
+        )?;
         let tbs = tbs_certificate.to_der()?;
         let signature = sign(&tbs).map_err(KeyError::signer)?;
         let cert = Certificate {
@@ -631,12 +703,20 @@ impl EphemeralKey {
             subject.clone(),
             subject,
             validity,
-        );
-        tbs_certificate.extensions = Some(vec![Extension {
+            CertificateUsage::SushVoucher,
+        )?;
+
+        let extension = Extension {
             extn_id: VOUCHER_OID,
             critical: true,
             extn_value: OctetString::new(voucher)?,
-        }]);
+        };
+        if let Some(extensions) = &mut tbs_certificate.extensions {
+            extensions.push(extension);
+        } else {
+            tbs_certificate.extensions = Some(vec![extension]);
+        }
+
         let signature = key.sign(&tbs_certificate.to_der()?).to_bit_string()?;
         let cert = Certificate {
             signature_algorithm,
@@ -653,6 +733,7 @@ impl EphemeralKey {
         subject: Name,
         issuer: Name,
         validity: Validity,
+        usage: CertificateUsage,
         signer: &mut impl Signer,
         signature_algorithm: AlgorithmIdentifierOwned,
     ) -> Result<Self, KeyError> {
@@ -664,7 +745,8 @@ impl EphemeralKey {
             subject.to_owned(),
             issuer.to_owned(),
             validity,
-        );
+            usage,
+        )?;
         let cert = Self::sign_cert(tbs_certificate, signer)
             .await
             .map_err(|e| KeyError::Signer(e.to_string()))?;
@@ -711,8 +793,32 @@ impl EphemeralKey {
         subject: Name,
         issuer: Name,
         validity: Validity,
-    ) -> TbsCertificate {
-        TbsCertificate {
+        usage: CertificateUsage,
+    ) -> Result<TbsCertificate, KeyError> {
+        let mut extensions = Vec::new();
+        match usage {
+            CertificateUsage::CA => {
+                extensions.push(
+                    BasicConstraints {
+                        ca: true,
+                        path_len_constraint: None,
+                    }
+                    .to_extension(&subject, &extensions)?,
+                );
+                extensions.push(
+                    KeyUsage(KeyUsages::KeyCertSign.into()).to_extension(&subject, &extensions)?,
+                );
+            }
+            CertificateUsage::SushJob => {
+                extensions.push(
+                    ExtendedKeyUsage(vec![SUSH_JOB_EXT_KEY_USAGE])
+                        .to_extension(&subject, &extensions)?,
+                );
+            }
+            CertificateUsage::SushVoucher => {}
+        }
+
+        Ok(TbsCertificate {
             version: Version::V3,
             serial_number,
             signature,
@@ -722,14 +828,19 @@ impl EphemeralKey {
             subject_public_key_info: key.spki(),
             issuer_unique_id: None,
             subject_unique_id: None,
-            extensions: None,
-        }
+            extensions: if !extensions.is_empty() {
+                Some(extensions)
+            } else {
+                None
+            },
+        })
     }
 
     fn self_signed_cert(
         key: &SigningKey,
         subject: Name,
         validity: Validity,
+        usage: CertificateUsage,
     ) -> Result<Certificate, KeyError> {
         let signature_algorithm = key.signature_algorithm();
         let tbs_certificate = Self::tbs_certificate(
@@ -739,7 +850,8 @@ impl EphemeralKey {
             subject.clone(),
             subject,
             validity,
-        );
+            usage,
+        )?;
         let signature = key.sign(&tbs_certificate.to_der()?).to_bit_string()?;
         Ok(Certificate {
             tbs_certificate,
@@ -825,6 +937,10 @@ pub enum KeyError {
     UnanchoredCert(KeyId),
     #[error("Signature does not attest user presence")]
     UserPresenceRequired,
+    #[error("Certificate {0} doesn't have key usage {1:?}")]
+    WrongCertificateUsage(String, CertificateUsage),
+    #[error("Certificate {0} has unknown critical extension with OID {1}")]
+    UnknownCriticalExtension(String, ObjectIdentifier),
 }
 
 impl KeyError {
@@ -900,6 +1016,7 @@ mod test {
                 .parse()
                 .unwrap(),
             Validity::from_now(Duration::from_secs(60)).unwrap(),
+            CertificateUsage::SushJob,
         )
         .unwrap();
         let mut signatures = HashSet::new();
