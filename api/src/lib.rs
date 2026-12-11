@@ -646,7 +646,7 @@ pub struct JobStopParams {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct JobHistoryParams {
-    /// limit=0 means all jobs
+    /// Maximum number of jobs to list; 0 means a server-determined maximum.
     pub limit: u32,
     pub offset: u32,
 }

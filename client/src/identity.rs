@@ -173,7 +173,7 @@ impl IdentityError {
 mod test {
     use std::time::Duration;
 
-    use sush_common::codephrases::Codephrase;
+    use sush_common::codephrases::{Codephrase, Codephrase256};
     use tempfile::TempDir;
     use tokio::process::Command;
 
@@ -224,7 +224,7 @@ mod test {
 
         let mut agent = SshAgentConnection::connect(&sock).await.unwrap();
         for key in agent.list_identities().await.unwrap() {
-            let nonce = Codephrase::random();
+            let nonce = Codephrase::<Codephrase256>::random();
             let signature = agent.sign_with(&key, &nonce.to_be_bytes()).await.unwrap();
             key.verify(&nonce.to_be_bytes(), &signature).unwrap();
         }

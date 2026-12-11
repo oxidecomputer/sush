@@ -53,7 +53,7 @@ pub struct JobHistory {
 enum JobEntry {
     /// We have received and verified the job request.
     Requested {
-        request: VerifiedJob,
+        request: Box<VerifiedJob>,
         status: JobStatusMap,
     },
 
@@ -71,7 +71,10 @@ enum JobEntry {
 
 impl JobEntry {
     fn requested(request: VerifiedJob, status: JobStatusMap) -> Self {
-        Self::Requested { request, status }
+        Self::Requested {
+            request: Box::new(request),
+            status,
+        }
     }
 
     fn skipped(job_id: JobId, session_id: SessionId, status: JobStatusMap) -> Self {
