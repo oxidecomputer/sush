@@ -41,7 +41,7 @@ use sush_server::{JobError, JobManager};
 use crate::test_utils::{
     IntoBytes as _, SessionCeremony, SignJobRequest as _, ephemeral_test_root,
     ephemeral_test_subject, manager_and_test_root, manager_test_root_and_peer, no_cubbies,
-    null_gossip, null_seed, requester, session_ceremony, start_session, test_baseboard_id,
+    null_gossip, null_seed, session_ceremony, start_session, test_baseboard_id,
     test_logger,
 };
 use sush_server::executor::PathIsolation;
@@ -101,7 +101,7 @@ async fn jobs() {
     let log = test_logger(function_name!());
     let (mgr, mut root, dir, _shutdown) = manager_and_test_root(log).await;
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -275,7 +275,7 @@ async fn jobs() {
 async fn job_records_keep_requests() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -316,8 +316,8 @@ async fn job_records_keep_requests() {
 async fn grants_outlive_sessions() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let owner = requester(&root);
-    let guest = requester(&ephemeral_test_root());
+    let owner = KeyId::random();
+    let guest = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -374,9 +374,9 @@ async fn grants_outlive_sessions() {
 async fn stranger_danger() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let owner = requester(&root);
-    let reader = requester(&ephemeral_test_root());
-    let stranger = requester(&ephemeral_test_root());
+    let owner = KeyId::random();
+    let reader = KeyId::random();
+    let stranger = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -447,7 +447,7 @@ async fn stranger_danger() {
 async fn job_contract() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -514,7 +514,7 @@ async fn job_contract() {
 async fn job_stop_reaches_contract() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -583,7 +583,7 @@ async fn job_stop_reaches_contract() {
 async fn job_limits_and_environment() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -636,7 +636,7 @@ async fn job_limits_and_environment() {
 async fn interactive_job_session() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -686,7 +686,7 @@ async fn interactive_job_session() {
 async fn job_session_enforced() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
 
     // With no active session, submission fails at the front door.
     let ghost = Session::new(SessionId::random());
@@ -733,8 +733,8 @@ async fn job_session_enforced() {
 async fn server_nonce_follows_key_and_session() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
-    let other = requester(&ephemeral_test_root());
+    let authn = KeyId::random();
+    let other = KeyId::random();
     assert_eq!(mgr.server_nonce(&authn), mgr.server_nonce(&authn));
     assert_ne!(mgr.server_nonce(&authn), mgr.server_nonce(&other));
 
@@ -817,9 +817,8 @@ async fn server_nonce_follows_key_and_session() {
 async fn ceremonies_by_two_keys() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let first = requester(&root);
-    let second_key = ephemeral_test_root();
-    let second = requester(&second_key);
+    let first = KeyId::random();
+    let second = KeyId::random();
     let target = Target::from(mgr.own_baseboard().clone());
 
     let one = session_ceremony(&mgr, &first, 1);
@@ -852,8 +851,8 @@ async fn ceremonies_by_two_keys() {
 async fn skip_never_begins_session() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let alice = requester(&root);
-    let bob = requester(&ephemeral_test_root());
+    let alice = KeyId::random();
+    let bob = KeyId::random();
 
     let bobs = session_ceremony(&mgr, &bob, 2);
     let bobs_first = Session::new(bobs.session_id).next_job_id();
@@ -892,7 +891,7 @@ async fn job_stop() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1024,7 +1023,7 @@ async fn queue_job_behind_hole(
 async fn cancel_queued_job() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1134,7 +1133,7 @@ async fn wait_for_session_ended_kill(mgr: &JobManager, authn: &KeyId, job_id: &J
 async fn session_stop_ends_jobs() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1176,7 +1175,7 @@ async fn session_stop_ends_jobs() {
 async fn superseding_session_ends_jobs() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1209,10 +1208,7 @@ async fn superseding_session_ends_jobs() {
     let job_id = queue_job_behind_hole(&mgr, &mut root, &authn, &mut session).await;
 
     // Another key starts the superseding session.
-    let validity = Validity::from_now(Duration::from_secs(60)).unwrap();
-    let other_key =
-        EphemeralKey::new_root(KeyType::P256, ephemeral_test_subject(), validity).unwrap();
-    let other = requester(&other_key);
+    let other = KeyId::random();
     let SessionCeremony {
         session_id: new_session_id,
         details: new_start,
@@ -1241,7 +1237,7 @@ async fn job_output_perms() {
     let (mgr, mut root, dir, _shutdown) = manager_and_test_root(log).await;
     let dir_perms = metadata(&dir).await.unwrap().permissions();
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1310,7 +1306,7 @@ async fn cubby_targets() {
     )
     .await
     .unwrap();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1394,7 +1390,7 @@ async fn root_certs_from_files() {
     .unwrap();
 
     // A job signed by the configured root runs.
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1477,7 +1473,7 @@ async fn job_output_dir_moves() {
     .await
     .unwrap();
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1579,7 +1575,7 @@ async fn network_swap() {
     )
     .await
     .unwrap();
-    let authn = requester(&root);
+    let authn = KeyId::random();
 
     async fn run_job(mgr: &JobManager, root: &mut EphemeralKey, authn: &KeyId, seq: u64) -> JobId {
         let SessionCeremony {
@@ -1656,7 +1652,7 @@ async fn network_swap() {
 async fn shutdown() {
     let log = test_logger(function_name!());
     let (mut mgr, mut root, _dir, shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1705,13 +1701,13 @@ async fn shutdown() {
 async fn cert_chain() {
     let log = test_logger(function_name!());
     let (mgr, root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     assert_eq!(
         mgr.cert_chain(&authn, root.key_id()).unwrap(),
         vec![root.cert().clone()]
     );
     let other = EphemeralKey::new_root(
-        KeyType::P256,
+        KeyType::P384,
         ephemeral_test_subject(),
         Validity::from_now(Duration::from_secs(60)).unwrap(),
     )
@@ -1729,7 +1725,7 @@ async fn cert_chain() {
 async fn attribution() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1820,7 +1816,7 @@ async fn attribution() {
 async fn job_targets() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -1896,11 +1892,8 @@ async fn job_targets() {
 async fn attach_grants() {
     let log = test_logger(function_name!());
     let (mgr, mut root, peer, _dir, _shutdown) = manager_test_root_and_peer(log).await;
-    let owner = requester(&root);
-    let validity = Validity::from_now(Duration::from_secs(60)).unwrap();
-    let guest_key =
-        EphemeralKey::new_root(KeyType::P256, ephemeral_test_subject(), validity).unwrap();
-    let guest = requester(&guest_key);
+    let owner = KeyId::random();
+    let guest = KeyId::random();
 
     let SessionCeremony {
         session_id,
@@ -1977,9 +1970,7 @@ async fn attach_grants() {
     // A grant whose actor is not the owner is ignored. The owner's
     // grant of a third key, sent after it on the same handle, marks it
     // processed.
-    let third_key =
-        EphemeralKey::new_root(KeyType::P256, ephemeral_test_subject(), validity).unwrap();
-    let third = requester(&third_key);
+    let third = KeyId::random();
     peer.send(
         Message::Request(Request::session(
             guest.clone(),
@@ -2022,13 +2013,10 @@ async fn attach_grants() {
 async fn skip_and_stop_need_write_access() {
     let log = test_logger(function_name!());
     let (mgr, mut root, peer, _dir, _shutdown) = manager_test_root_and_peer(log).await;
-    let owner = requester(&root);
-    let validity = Validity::from_now(Duration::from_secs(60)).unwrap();
-    let guest_key =
-        EphemeralKey::new_root(KeyType::P256, ephemeral_test_subject(), validity).unwrap();
-    let guest = requester(&guest_key);
-    let reader = requester(&ephemeral_test_root());
-    let writer = requester(&ephemeral_test_root());
+    let owner = KeyId::random();
+    let guest = KeyId::random();
+    let reader = KeyId::random();
+    let writer = KeyId::random();
 
     let SessionCeremony {
         session_id,
@@ -2163,7 +2151,7 @@ async fn skip_and_stop_need_write_access() {
 async fn skip_racing_start_converges() {
     let log = test_logger(function_name!());
     let (mgr, mut root, peer, _dir, _shutdown) = manager_test_root_and_peer(log).await;
-    let owner = requester(&root);
+    let owner = KeyId::random();
 
     let SessionCeremony {
         session_id,
@@ -2223,7 +2211,7 @@ async fn skip_racing_start_converges() {
 async fn too_much_cpu() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2267,7 +2255,7 @@ async fn too_much_cpu() {
 async fn too_much_output() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2366,7 +2354,7 @@ async fn output_ranges() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2589,7 +2577,7 @@ async fn job_signal_dispositions() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
     let baseboard_id = mgr.own_baseboard();
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2634,7 +2622,7 @@ async fn job_signal_dispositions() {
 async fn interactive_target_required() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2666,7 +2654,7 @@ async fn interactive_target_required() {
 async fn job_json() {
     let log = test_logger(function_name!());
     let (mgr, mut root, dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,
@@ -2705,7 +2693,7 @@ async fn job_json() {
 async fn streaming_validation() {
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let SessionCeremony {
         session_id,
         details,

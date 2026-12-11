@@ -41,8 +41,8 @@ use sush_server::state::GossipNetwork;
 use sush_server::{JobError, JobManager, seed_gossip};
 
 use common::{
-    baseboard, corpus, eventually, gossip_config, localhost, pki, requester, sign_job,
-    sprockets_config, test_logger,
+    baseboard, corpus, eventually, gossip_config, localhost, pki, sign_job, sprockets_config,
+    test_logger,
 };
 
 struct Sled {
@@ -160,10 +160,10 @@ async fn jobs_gossip_between_sleds() {
     })
     .await;
 
-    // A session that begins on sled A with its first job becomes
-    // B's active session too.
-    let authn_a = requester(&root);
-    let authn_b = requester(&root);
+     // A session started on sled A becomes B's active session too,
+     // once a signed job confirms it.
+    let authn_a = KeyId::random();
+    let authn_b = authn_a.clone();
     let Ceremony {
         session_id,
         details,
@@ -260,9 +260,9 @@ async fn first_job_needs_ceremony_sled() {
     })
     .await;
 
-    // The ceremony runs over A's server nonce.
-    let authn_a = requester(&root);
-    let authn_b = requester(&root);
+    // A takes the start.
+    let authn_a = KeyId::random();
+    let authn_b = authn_a.clone();
     let Ceremony {
         session_id,
         details,
@@ -318,7 +318,7 @@ async fn listed_sled_checks_own_cubby() {
     .await;
     sees(&a, &b).await;
 
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -421,7 +421,7 @@ async fn stop_waits_for_remote_sleds() {
     .await;
     sees(&a, &b).await;
 
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -480,7 +480,7 @@ async fn unverified_job_is_refused() {
     let log = test_logger(function_name!());
     let shutdown = CancellationToken::new();
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -541,7 +541,7 @@ async fn session_check_admits_session_details() {
     let log = test_logger(function_name!());
     let shutdown = CancellationToken::new();
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn = requester(&root);
+    let authn = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -595,9 +595,8 @@ async fn stolen_first_job_never_starts_session() {
     let log = test_logger(function_name!());
     let shutdown = CancellationToken::new();
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn = requester(&root);
-    let forger = common::ephemeral_root();
-    let authn_forger = requester(&forger);
+    let authn = KeyId::random();
+    let authn_forger = KeyId::random();
 
     // A genuine session begins with its first job.
     let Ceremony {
@@ -737,7 +736,7 @@ async fn rejoining_replays_without_reexecuting() {
 
     // Sled A runs a whole job before B exists.
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -764,7 +763,7 @@ async fn rejoining_replays_without_reexecuting() {
     let b = Sled::start(&log, &dir, 2, &root_pem, &shutdown).await;
     a.peers.send(BTreeSet::from([b.addr])).unwrap();
     b.peers.send(BTreeSet::from([a.addr])).unwrap();
-    let authn_b = requester(&root);
+    let authn_b = authn_a.clone();
     eventually("A's history replays on B", 120, async || {
         b.mgr.job_status(&authn_b, &job_id).await.is_ok_and(|map| {
             map.get(&a.baseboard)
@@ -844,7 +843,7 @@ async fn interrupted_jobs_get_stopped() {
     let log = test_logger(function_name!());
     let shutdown = CancellationToken::new();
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
 
     // A previous life of sled 2 accepted a job that runs only there,
     // started it, and died before stopping it: the rack's history
@@ -1043,15 +1042,15 @@ async fn session_resumes_at_stored_successor() {
     // Three sleds converge, then the session starts, so everyone
     // serves it. B keeps its boundary in a locker.
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
     let c = Sled::start(&log, &dir, 3, &root_pem, &shutdown).await;
-    let authn_c = requester(&root);
+    let authn_c = authn_a.clone();
     let boundary_dir = TempDir::with_prefix("sush-boundary-").unwrap();
     let slot = Utf8PathBuf::from_path_buf(boundary_dir.path().to_path_buf()).unwrap();
     let b_shutdown = CancellationToken::new();
     let locker = Locker::new(&log, baseboard(2), vec![slot.clone()]).unwrap();
     let b = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &b_shutdown).await;
-    let authn_b = requester(&root);
+    let authn_b = authn_a.clone();
     a.peers.send(BTreeSet::from([b.addr, c.addr])).unwrap();
     b.peers.send(BTreeSet::from([a.addr])).unwrap();
     c.peers.send(BTreeSet::from([a.addr])).unwrap();
@@ -1134,7 +1133,7 @@ async fn session_resumes_at_stored_successor() {
     sleep(Duration::from_millis(500)).await;
     let locker = Locker::new(&log, baseboard(2), vec![slot]).unwrap();
     let b = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &shutdown).await;
-    let authn_b = requester(&root);
+    let authn_b = authn_a.clone();
     b.peers.send(BTreeSet::from([c.addr])).unwrap();
     c.peers.send(BTreeSet::from([b.addr])).unwrap();
     eventually("the session replays to B", 120, async || {
@@ -1197,9 +1196,9 @@ async fn supersession_crosses_networks() {
 
     // Two networks that never meet: A anchors one session, D another.
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
     let d = Sled::start(&log, &dir, 3, &root_pem, &shutdown).await;
-    let authn_d = requester(&root);
+    let authn_d = authn_a.clone();
     let Ceremony {
         session_id: session2_id,
         details,
@@ -1214,7 +1213,7 @@ async fn supersession_crosses_networks() {
     let x_shutdown = CancellationToken::new();
     let locker = Locker::new(&log, baseboard(2), vec![slot.clone()]).unwrap();
     let x = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &x_shutdown).await;
-    let authn_x = requester(&root);
+    let authn_x = authn_a.clone();
     a.peers.send(BTreeSet::from([x.addr])).unwrap();
     x.peers.send(BTreeSet::from([a.addr])).unwrap();
     eventually("network convergence", 120, async || {
@@ -1269,7 +1268,7 @@ async fn supersession_crosses_networks() {
     let x_shutdown = CancellationToken::new();
     let locker = Locker::new(&log, baseboard(2), vec![slot.clone()]).unwrap();
     let x = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &x_shutdown).await;
-    let authn_x = requester(&root);
+    let authn_x = authn_a.clone();
     d.peers.send(BTreeSet::from([x.addr])).unwrap();
     x.peers.send(BTreeSet::from([d.addr])).unwrap();
     eventually("session two gossips to X", 120, async || {
@@ -1314,7 +1313,7 @@ async fn supersession_crosses_networks() {
     let x_shutdown = CancellationToken::new();
     let locker = Locker::new(&log, baseboard(2), vec![slot.clone()]).unwrap();
     let x = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &x_shutdown).await;
-    let authn_x = requester(&root);
+    let authn_x = authn_a.clone();
     a.peers.send(BTreeSet::from([x.addr])).unwrap();
     x.peers.send(BTreeSet::from([a.addr])).unwrap();
     eventually("session one replays to X", 120, async || {
@@ -1390,7 +1389,7 @@ async fn supersession_crosses_networks() {
     sleep(Duration::from_millis(500)).await;
     let locker = Locker::new(&log, baseboard(2), vec![slot]).unwrap();
     let x = Sled::start_with_locker(&log, &dir, 2, &root_pem, locker, &shutdown).await;
-    let authn_x = requester(&root);
+    let authn_x = authn_a.clone();
     d.peers.send(BTreeSet::from([x.addr])).unwrap();
     x.peers.send(BTreeSet::from([d.addr])).unwrap();
     eventually("session two replays to X", 120, async || {
@@ -1439,7 +1438,7 @@ async fn witnessed_session_survives_restart() {
     let shutdown = CancellationToken::new();
 
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
 
     let boundary_dir = TempDir::with_prefix("sush-boundary-").unwrap();
     let slot = Utf8PathBuf::from_path_buf(boundary_dir.path().to_path_buf()).unwrap();
@@ -1534,7 +1533,7 @@ async fn bookmarks_survive_restart() {
 
     // Sled A holds session history, so it wins every dominance contest.
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
     let Ceremony {
         session_id,
         details,
@@ -1621,7 +1620,7 @@ async fn gossip_survives_bookmark_failure() {
     let shutdown = CancellationToken::new();
 
     let a = Sled::start(&log, &dir, 1, &root_pem, &shutdown).await;
-    let authn_a = requester(&root);
+    let authn_a = KeyId::random();
 
     // Sled 2's bookmark points into a directory that does not exist.
     // It sheds the bookmark and gossips anyway, stranding identities

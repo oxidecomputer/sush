@@ -11,13 +11,16 @@ At the core of `sush` are _signed job requests_:
 ```json
 {
   "payload": {
-    "job_id": "caught-cream-rifle-void-river-snack-rural-sight",
+    "job_id": "prepare-slice-flower-kick-case-twist-slush-good",
+    "session_id": "monkey-please-bonus-flip-pride-practice-main-father",
     "command": "fortune"
   },
-  "key_id": "much-hedgehog-cup-bleak-energy-village-lawn-pumpkin",
+  "key_id": "already-cherry-youth-february-siege-glad-clay-chat",
   "signature": {
-    "r": "absorb-view-praise-light-gentle-casual-force-indicate-dignity-sense-woman-chapter-kiwi-slot-gown-measure-repeat-crater-crush-across-toilet-clarify-wage-toss",
-    "s": "above-already-valve-educate-can-clutch-imitate-snap-chunk-quit-mask-canvas-stadium-attend-refuse-banner-helmet-step-hood-symptom-time-beyond-earth-render"
+    "p384": {
+      "r": "essence-recipe-tragic-rapid-urban-delay-pride-bunker-bean-wave-way-list-slice-color-current-turkey-ticket-habit-sea-tenant-lobster-clown-silk-asset-crunch-unfold-try-erupt-result-patch-subway-result-arm-fog-cigar",
+      "s": "artefact-play-shrimp-nation-solid-maximum-supreme-rather-clog-echo-law-fury-veteran-audit-bounce-mirror-car-weird-sand-gain-perfect-trophy-donate-amateur-wing-injury-nature-ship-slogan-guard-clip-later-tortoise-speed-scrub"
+    }
   }
 }
 ```

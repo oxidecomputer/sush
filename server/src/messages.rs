@@ -362,11 +362,9 @@ mod wire_format {
             part_number: "913-0000019".to_string(),
             serial_number: "BRM42220031".to_string(),
         };
-        let signature = |flags, counter| EncodedSignature {
+        let signature = EncodedSignature::P384 {
             r: "abandon".parse().unwrap(),
             s: "zoo".parse().unwrap(),
-            flags,
-            counter,
         };
 
         let batch = Signed::new(
@@ -378,7 +376,7 @@ mod wire_format {
                 "14,16".parse().unwrap(),
             ),
             actor(),
-            signature(0, 0),
+            signature.clone(),
         );
         let interactive = Signed::new(
             JobStartRequest::new(
@@ -389,7 +387,7 @@ mod wire_format {
                 "14".parse().unwrap(),
             ),
             actor(),
-            signature(1, 38),
+            signature,
         );
         let interactive_params = JobStartParams {
             term: Some("vt100".to_string()),
@@ -407,8 +405,8 @@ mod wire_format {
         };
         let preimage = SessionPreimage {
             baseboard: baseboard.clone(),
-            sush_nonce: SessionSushNonce::from_be_bytes([0x11; 32]),
-            signer_nonce: SessionSignerNonce::from_be_bytes([0x22; 32]),
+            sush_nonce: SessionSushNonce::from_be_bytes([0x11; 16]),
+            signer_nonce: SessionSignerNonce::from_be_bytes([0x22; 16]),
             seq: SessionSeq::from_unix_millis(1_760_000_000_000).unwrap(),
         };
 

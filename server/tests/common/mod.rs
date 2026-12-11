@@ -24,9 +24,9 @@ use sprockets_tls_test_utils::{
     OutputFileExistsBehavior, alias_prefix, cert_path, certlist_path, generate_config, platform_id,
     private_key_path, root_prefix, sprockets_auth_prefix,
 };
-use sush_common::codephrases::Codephrase;
+use sush_common::codephrases::{Codephrase, Codephrase88};
 use sush_common::jobs::{BaseboardId, JobId, JobMode, JobStartRequest, SessionId, SignedJob};
-use sush_common::keys::{EphemeralKey, KeyId, KeyType, Signer as _};
+use sush_common::keys::{EphemeralKey, KeyType, Signer as _};
 use sush_common::targets::Target;
 use sush_server::gossip::GossipConfig;
 use sush_server::sprockets::{CorpusSource, platform_id_to_baseboard_id};
@@ -130,20 +130,15 @@ pub async fn eventually(what: &str, secs: u64, mut condition: impl AsyncFnMut() 
 pub fn ephemeral_root() -> EphemeralKey {
     let mut buf = [0; 8];
     OsRng.fill_bytes(&mut buf);
-    let id = Codephrase::random().truncate();
+    let id = Codephrase::<Codephrase88>::random();
     EphemeralKey::new_root(
-        KeyType::P256,
+        KeyType::P384,
         format!("CN=Ephemeral Test Key {id},O=Oxide Computer Company,C=US")
             .parse()
             .unwrap(),
         Validity::from_now(Duration::from_secs(600)).unwrap(),
     )
     .unwrap()
-}
-
-/// Return the key ID to claim on a request from `key`.
-pub fn requester(key: &EphemeralKey) -> KeyId {
-    key.ssh_public_key().key_id().unwrap()
 }
 
 /// Sign a batch job request with `root`.

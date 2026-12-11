@@ -25,7 +25,8 @@ use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobStartRequest, JobStatusMap, Session, SessionClientNonce,
     SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SignedJob,
 };
-use sush_common::keys::{KeyId, SshPublicKey};
+use sush_common::keys::KeyId;
+use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::SledVersion;
 use sush_common::version::VersionInfo;
 

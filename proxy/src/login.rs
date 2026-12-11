@@ -21,7 +21,8 @@ use sush_common::authn::{
     Authn, AuthnError, BoundCredentials, BoundRequest, Credentials, IDENTITY_IDLE_TTL,
     IDENTITY_MAX_TTL, Identity, NONCE_TTL, Nonce, RequestVerifier, SeqWindow,
 };
-use sush_common::keys::{KeyError, KeyId, SshPublicKey};
+use sush_common::keys::{KeyError, KeyId};
+use sush_common::ssh_keys::SshPublicKey;
 
 /// Maximum number of cached identities.
 const MAX_CACHED_IDENTITIES: NonZeroUsize = NonZeroUsize::new(1_000).unwrap();
@@ -190,9 +191,10 @@ impl Logins {
         request: (&str, &str),
     ) -> Result<Identity, LoginError> {
         let authz = authz.ok_or(LoginError::MissingAuthorization)?;
-        let Authn::Bound(BoundCredentials { key_id, signature }) = authz.parse()? else {
+        let Authn::Bound(credentials) = authz.parse()? else {
             return Err(LoginError::InitialOutsideLogin);
         };
+        let BoundCredentials { key_id, signature } = *credentials;
         let proof = signature.ok_or(LoginError::NotLoggedIn)?;
         let mut identities = self.identities.lock().await;
         let cache_key = (key_id.clone(), proof.nonce.clone());
@@ -217,26 +219,20 @@ impl Logins {
 
 #[cfg(test)]
 mod test {
-    use std::time::Duration;
-
     use slog::o;
-    use x509_cert::time::Validity;
 
     use sush_common::authn::{Challenge, ChallengeResponse, RequestKey};
-    use sush_common::keys::{EphemeralKey, KeyType, Signer as _};
+    use sush_common::ssh_keys::SshEphemeralSigner;
 
     use super::*;
 
     #[tokio::test]
     async fn logins() {
         let logins = Logins::new(Logger::root(slog::Discard, o!()));
-        let subject = "CN=Login Test Key,O=Oxide Computer Company,C=US";
-        let mut root = EphemeralKey::new_root(
-            KeyType::P256,
-            subject.parse().unwrap(),
-            Validity::from_now(Duration::from_secs(60)).unwrap(),
-        )
-        .unwrap();
+
+        let login_key = SshEphemeralSigner::new();
+        let login_key_id = login_key.key_id().unwrap();
+
         let Unauthorized(nonce) = logins
             .authorize(None, ("GET", "/sessions"))
             .await
@@ -246,22 +242,21 @@ mod test {
         let challenge = Challenge::new(nonce.clone());
         let request_key = RequestKey::new();
         let response = ChallengeResponse::new(challenge, request_key.verifier());
-        let signed = root.sign(response).await.unwrap();
-        let verified = signed.verify_with_cert(root.cert()).unwrap();
-        let mut credentials = Credentials::new(verified);
-        let public_key = root.ssh_public_key();
-        let key_id = public_key.key_id().unwrap();
-        credentials.key_id = key_id.clone(); // override cert key ID
+        let signed = login_key.sign(response).unwrap();
+        let verified = signed
+            .verify_with_ssh_public_key(&login_key.public_key())
+            .unwrap();
+        let credentials = Credentials::new(verified);
         let initial = credentials.to_string();
         let bind = |method, target, seq| {
             let request = BoundRequest::new(method, target, seq);
             request_key
-                .bind(key_id.clone(), credentials.nonce.clone(), &request)
+                .bind(login_key_id.clone(), credentials.nonce.clone(), &request)
                 .to_string()
         };
 
         // Claiming a key is not a login.
-        let claimed = BoundCredentials::claim(key_id.clone()).to_string();
+        let claimed = BoundCredentials::claim(login_key_id.clone()).to_string();
         assert!(
             logins
                 .authorize(Some(&claimed), ("GET", "/sessions"))
@@ -277,7 +272,7 @@ mod test {
                 .is_err()
         );
         let identity = logins
-            .login(Some(&initial), public_key.clone())
+            .login(Some(&initial), login_key.public_key())
             .await
             .unwrap();
         let Identity {
@@ -286,8 +281,8 @@ mod test {
             nonce: iam_nonce,
             time_authenticated: iam_authenticated,
         } = identity;
-        assert_eq!(iam_key_id, key_id);
-        assert_eq!(iam_public_key, public_key);
+        assert_eq!(iam_key_id, login_key_id);
+        assert_eq!(iam_public_key, login_key.public_key());
         assert_eq!(iam_nonce, credentials.nonce);
         assert!(iam_authenticated <= Utc::now());
 
@@ -296,7 +291,7 @@ mod test {
         let header = bind("GET", "/sessions", 1);
         let sessions = ("GET", "/sessions");
         let authorized = logins.authorize(Some(&header), sessions).await.unwrap();
-        assert_eq!(authorized.key_id, key_id);
+        assert_eq!(authorized.key_id, login_key_id);
         assert!(logins.authorize(Some(&header), sessions).await.is_err());
         let header = bind("GET", "/sessions", 2);
         assert!(
@@ -310,12 +305,17 @@ mod test {
         let header = bind("POST", "/iam", 3);
         assert!(
             logins
-                .login(Some(&header), public_key.clone())
+                .login(Some(&header), login_key.public_key())
                 .await
                 .is_err()
         );
 
         // Replayed initial credentials are rejected: the nonce is spent.
-        assert!(logins.login(Some(&initial), public_key).await.is_err());
+        assert!(
+            logins
+                .login(Some(&initial), login_key.public_key())
+                .await
+                .is_err()
+        );
     }
 }

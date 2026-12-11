@@ -12,7 +12,8 @@ use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 
-use sush_common::keys::{KeyError, KeyId, Signature, Signed, Signer, SshPublicKey, ToBeSigned};
+use sush_common::keys::{KeyError, KeyId, Signed, SignedWithSsh, Signer, ToBeSigned};
+use sush_common::ssh_keys::{SshPublicKey, SshSignature};
 
 use crate::agent::{
     self, AgentError, MAX_MESSAGE, SSH_AGENT_IDENTITIES_ANSWER, SSH_AGENT_SIGN_RESPONSE,
@@ -96,7 +97,7 @@ impl SshAgentConnection {
         &mut self,
         key: &SshPublicKey,
         message: &[u8],
-    ) -> Result<Signature, IdentityError> {
+    ) -> Result<SshSignature, IdentityError> {
         let request = agent::sign_request(key, message)?;
         let (kind, payload) = self.transact(request).await?;
         match kind {
@@ -137,10 +138,13 @@ impl SshAgentConnection {
     }
 }
 
-impl Signer for SshAgentConnection {
+impl Signer<SignedWithSsh> for SshAgentConnection {
     type Error = IdentityError;
 
-    async fn sign<T: ToBeSigned>(&mut self, thing: T) -> Result<Signed<T>, Self::Error> {
+    async fn sign<T: ToBeSigned>(
+        &mut self,
+        thing: T,
+    ) -> Result<Signed<T, SignedWithSsh>, Self::Error> {
         let identity = self.identity(None).await?;
         let signature = self.sign_with(&identity, &thing.to_be_signed()).await?;
         Ok(Signed::new(thing, identity.key_id()?, signature.encode()?))
@@ -173,7 +177,7 @@ impl IdentityError {
 mod test {
     use std::time::Duration;
 
-    use sush_common::codephrases::Codephrase;
+    use sush_common::codephrases::{Codephrase, Codephrase256};
     use tempfile::TempDir;
     use tokio::process::Command;
 
@@ -224,7 +228,7 @@ mod test {
 
         let mut agent = SshAgentConnection::connect(&sock).await.unwrap();
         for key in agent.list_identities().await.unwrap() {
-            let nonce = Codephrase::random();
+            let nonce = Codephrase::<Codephrase256>::random();
             let signature = agent.sign_with(&key, &nonce.to_be_bytes()).await.unwrap();
             key.verify(&nonce.to_be_bytes(), &signature).unwrap();
         }

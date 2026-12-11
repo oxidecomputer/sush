@@ -58,7 +58,7 @@ use tokio_util::sync::CancellationToken;
 
 use sush_api::{VERSION_HEADER, latest_version, oldest_version};
 use sush_common::authn::Challenge;
-use sush_common::keys::SshPublicKey;
+use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::{Cubbies, SledId, Target};
 use sush_common::version::VersionInfo;
 
