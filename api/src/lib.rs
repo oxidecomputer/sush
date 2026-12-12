@@ -508,12 +508,14 @@ pub struct SessionDetailsQuery {
 
 impl SessionDetailsQuery {
     pub fn into_details(self) -> Result<Option<SessionDetails>, BaseboardIdParseError> {
-        let (Some(baseboard), Some(client_nonce), Some(signer_nonce), Some(seq)) = (
-            self.baseboard,
-            self.client_nonce,
-            self.signer_nonce,
-            self.seq,
-        ) else {
+        let Self {
+            baseboard: Some(baseboard),
+            client_nonce: Some(client_nonce),
+            signer_nonce: Some(signer_nonce),
+            seq: Some(seq),
+            via: _, // only used by the proxy for routing
+        } = self
+        else {
             return Ok(None);
         };
         Ok(Some(SessionDetails {
