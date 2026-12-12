@@ -298,17 +298,14 @@ impl JobManager {
         &self,
         authn: &KeyId,
         session_id: SessionId,
-        details: Option<&SessionDetails>,
+        details: &SessionDetails,
     ) -> Result<Option<SessionPreimage>, JobError> {
-        let Some(SessionDetails {
+        let SessionDetails {
             baseboard,
             client_nonce,
             signer_nonce,
             seq,
-        }) = details
-        else {
-            return Ok(None);
-        };
+        } = details;
         if self
             .state
             .borrow()
@@ -492,7 +489,10 @@ impl JobManager {
             return Err(JobError::InteractiveTarget);
         }
         let session_id = payload.session_id();
-        let preimage = self.session_preimage(authn, session_id, details)?;
+        let preimage = match details {
+            Some(details) => self.session_preimage(authn, session_id, details)?,
+            None => None,
+        };
         let sleds = self.preflight(authn, session_id, payload.target(), preimage.as_ref())?;
 
         // Submit the job for execution.
@@ -522,7 +522,10 @@ impl JobManager {
         target: &Target,
         details: Option<&SessionDetails>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
-        let preimage = self.session_preimage(authn, session_id, details)?;
+        let preimage = match details {
+            Some(details) => self.session_preimage(authn, session_id, details)?,
+            None => None,
+        };
         self.preflight(authn, session_id, target, preimage.as_ref())
     }
 
