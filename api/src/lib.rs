@@ -67,10 +67,14 @@ api_versions!([
 pub const VERSION_HEADER: HeaderName = HeaderName::from_static("api-version");
 
 pub fn version_policy() -> VersionPolicy {
-    VersionPolicy::Dynamic(Box::new(
-        ClientSpecifiesVersionInHeader::new(VERSION_HEADER, latest_version())
-            .min_version(oldest_version()),
-    ))
+    VersionPolicy::Dynamic(Box::new(version_header_policy()))
+}
+
+/// Accept the API versions in the `api-version` header that the
+/// servers support. Proxies use this to check the requests they answer.
+pub fn version_header_policy() -> ClientSpecifiesVersionInHeader {
+    ClientSpecifiesVersionInHeader::new(VERSION_HEADER, latest_version())
+        .min_version(oldest_version())
 }
 
 /// Oxide Support Shell API
