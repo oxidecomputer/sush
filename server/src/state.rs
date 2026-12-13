@@ -615,7 +615,7 @@ impl State {
                     _ => None,
                 } && session.session_id() == *session_id
                 {
-                    let authz = Authz::write(&self.history, actor, *session_id, None);
+                    let authz = Authz::write(&self.history, actor, *session_id);
                     if authz.is_err() {
                         warn!(
                             log, "ignoring job skip without write access";
@@ -759,7 +759,7 @@ impl State {
                     .session()
                     .is_some_and(|s| s.session_id() == session_id)
                 {
-                    let Ok(_authz) = Authz::write(&self.history, actor, session_id, None) else {
+                    let Ok(_authz) = Authz::write(&self.history, actor, session_id) else {
                         warn!(
                             log, "ignoring job start without write access";
                             "job_id" => %signed.job_id(),

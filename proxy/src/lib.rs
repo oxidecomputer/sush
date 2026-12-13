@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use dropshot_api_manager_types::semver::Version;
+use form_urlencoded::parse as parse_query;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Either, Full, Limited};
@@ -228,7 +229,7 @@ struct Router {
 
 impl Router {
     fn route<B>(&self, request: &Request<B>) -> Result<SocketAddr, Box<Response<ProxyBody>>> {
-        match named_target(request) {
+        match routing_target(request) {
             Some(Ok(target)) => self.targets.resolve(&target).ok_or_else(|| {
                 Box::new(error_response(
                     StatusCode::BAD_GATEWAY,
@@ -261,19 +262,27 @@ impl Router {
     }
 }
 
-/// The target associated with a request path, or its `via` if present.
-fn named_target<B>(request: &Request<B>) -> Option<Result<Target, String>> {
+/// Return the target to route a request to: its `via` if present,
+/// otherwise the target in its path.
+fn routing_target<B>(request: &Request<B>) -> Option<Result<Target, String>> {
     let uri = request.uri();
-    let segments: Vec<&str> = uri.path().trim_start_matches('/').split('/').collect();
-    let via = uri.query().and_then(|query| {
-        query.split('&').find_map(|param| {
-            param
-                .split_once('=')
-                .filter(|(key, _)| *key == "via")
-                .map(|(_, value)| value)
+    uri.query()
+        .and_then(|query| parse_query(query.as_bytes()).find(|(key, _)| key == "via"))
+        .map(|(_, via)| via)
+        .or_else(|| path_target(uri.path()).map(|t| percent_decode_str(t).decode_utf8_lossy()))
+        .and_then(|unparsed| match unparsed.parse() {
+            Ok(Target::All) => None,
+            Ok(target) => Some(Ok(target)),
+            Err(_) => Some(Err(unparsed.into_owned())),
         })
-    });
-    let named = via.or(match segments.as_slice() {
+}
+
+/// Return a non-wildcard `target` segment of a request path.
+fn path_target(path: &str) -> Option<&str> {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match segments.as_slice() {
+        // Every API route with a `{target}` segment; `path_targets`
+        // checks this list against the API description.
         ["jobs", _, "attach" | "output" | "start", target, ..]
         | ["sessions", _, "preflight", target]
             if *target != "*" =>
@@ -281,15 +290,6 @@ fn named_target<B>(request: &Request<B>) -> Option<Result<Target, String>> {
             Some(*target)
         }
         _ => None,
-    })?;
-    let decoded = match percent_decode_str(named).decode_utf8() {
-        Ok(decoded) => decoded,
-        Err(_) => return Some(Err(named.to_string())),
-    };
-    match decoded.parse() {
-        Ok(Target::All) => None,
-        Ok(target) => Some(Ok(target)),
-        Err(_) => Some(Err(decoded.into_owned())),
     }
 }
 
@@ -299,7 +299,7 @@ fn named_target<B>(request: &Request<B>) -> Option<Result<Target, String>> {
 fn own_version<B>(log: &Logger, request: &Request<B>) -> Option<Response<ProxyBody>> {
     if request.method() != Method::GET
         || request.uri().path() != "/version"
-        || named_target(request).is_some()
+        || routing_target(request).is_some()
     {
         return None;
     }
@@ -632,6 +632,29 @@ mod test {
         assert_eq!(unauthenticated, expected);
     }
 
+    /// `path_target` should find the target in all the API routes
+    /// with a `{target}` segment.
+    #[test]
+    fn path_targets() {
+        let api = stub_api_description().unwrap();
+        let openapi = api.openapi(OPENAPI_TITLE, latest_version()).json().unwrap();
+        const TARGET: &str = "14";
+        const TARGET_PLACEHOLDER: &str = "{target}";
+        for template in openapi["paths"].as_object().unwrap().keys() {
+            let path = template
+                .split('/')
+                .map(|segment| match segment {
+                    TARGET_PLACEHOLDER => TARGET,
+                    segment if segment.starts_with('{') && segment.ends_with('}') => "x",
+                    segment => segment,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let expected = template.contains(TARGET_PLACEHOLDER).then_some(TARGET);
+            assert_eq!(path_target(&path), expected, "route {}", template);
+        }
+    }
+
     fn request(path_and_query: &str) -> Request<()> {
         Request::builder().uri(path_and_query).body(()).unwrap()
     }
@@ -713,49 +736,53 @@ mod test {
     }
 
     #[test]
-    fn named_targets() {
+    fn routing_targets() {
         assert_eq!(
-            named_target(&request("/jobs/some-job/output/test%20part:0000/stdout")),
+            routing_target(&request("/jobs/some-job/output/test%20part:0000/stdout")),
             Some(Ok(target("test part:0000"))),
         );
         assert_eq!(
-            named_target(&request("/jobs/some-job/start/test%20part:0000")),
+            routing_target(&request("/jobs/some-job/start/test%20part:0000")),
             Some(Ok(target("test part:0000"))),
         );
-        assert_eq!(named_target(&request("/jobs/some-job/start/*")), None);
+        assert_eq!(routing_target(&request("/jobs/some-job/start/*")), None);
         assert_eq!(
-            named_target(&request("/jobs/some-job/start/14?via=16")),
+            routing_target(&request("/jobs/some-job/start/14?via=16")),
             Some(Ok(target("16"))),
         );
         assert_eq!(
-            named_target(&request("/sessions/some-session/preflight/14")),
+            routing_target(&request("/sessions/some-session/preflight/14")),
             Some(Ok(target("14"))),
         );
         assert_eq!(
-            named_target(&request("/sessions/some-session/preflight/*")),
+            routing_target(&request("/sessions/some-session/preflight/*")),
             None
         );
         assert_eq!(
-            named_target(&request("/jobs/some-job/attach/test%20part:0000")),
+            routing_target(&request("/jobs/some-job/attach/test%20part:0000")),
             Some(Ok(target("test part:0000"))),
         );
         assert_eq!(
-            named_target(&request("/iam?via=test%20part:0000")),
+            routing_target(&request("/iam?via=test%20part:0000")),
             Some(Ok(target("test part:0000"))),
         );
         assert_eq!(
-            named_target(&request("/jobs/some-job/output/*/stdout?via=14,16")),
+            routing_target(&request("/iam?via=test+part:0000")),
+            Some(Ok(target("test part:0000"))),
+        );
+        assert_eq!(
+            routing_target(&request("/jobs/some-job/output/*/stdout?via=14,16")),
             Some(Ok(target("14,16"))),
         );
-        assert_eq!(named_target(&request("/jobs/some-job/attach/*")), None);
-        assert_eq!(named_target(&request("/iam?via=*")), None);
+        assert_eq!(routing_target(&request("/jobs/some-job/attach/*")), None);
+        assert_eq!(routing_target(&request("/iam?via=*")), None);
         assert_eq!(
-            named_target(&request("/jobs/some-job/output/nonsense/stdout")),
+            routing_target(&request("/jobs/some-job/output/nonsense/stdout")),
             Some(Err(String::from("nonsense"))),
         );
-        assert_eq!(named_target(&request("/jobs/some-job/status")), None);
-        assert_eq!(named_target(&request("/iam")), None);
-        assert_eq!(named_target(&request("/sessions?wait=true")), None);
+        assert_eq!(routing_target(&request("/jobs/some-job/status")), None);
+        assert_eq!(routing_target(&request("/iam")), None);
+        assert_eq!(routing_target(&request("/sessions?wait=true")), None);
     }
 
     #[test]

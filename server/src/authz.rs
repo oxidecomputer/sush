@@ -11,11 +11,12 @@
 
 use std::marker::PhantomData;
 
-use sush_common::jobs::{Access, JobId, SessionId, SessionPreimage};
+use sush_common::jobs::{Access, JobId, SessionId};
 use sush_common::keys::KeyId;
 
 use crate::error::JobError;
 use crate::history::JobHistory;
+use crate::manager::SessionJob;
 use crate::state::State;
 
 /// Proof that `actor` passed an access check at level `A` for `target`,
@@ -92,15 +93,30 @@ impl Authz<Write, SessionId> {
         history: &JobHistory,
         authn: &KeyId,
         session_id: SessionId,
-        preimage: Option<&SessionPreimage>,
     ) -> Result<Self, JobError> {
-        let access = match history.session_access(&session_id) {
-            Some(access) => access.access(authn),
-            None => preimage.is_some().then_some(Access::ReadWrite),
-        };
+        let access = history
+            .session_access(&session_id)
+            .and_then(|access| access.access(authn));
         match access {
             Some(Access::ReadWrite) => Ok(Self::new(authn, session_id)),
             _ => Err(JobError::NoWriteAccess),
+        }
+    }
+
+    /// Check that an identity may submit a job in its session.
+    pub fn submit(
+        history: &JobHistory,
+        authn: &KeyId,
+        session: &SessionJob,
+    ) -> Result<Self, JobError> {
+        match session {
+            // The submitter of the first job will own the new session.
+            SessionJob::First(preimage)
+                if history.session_access(&session.session_id()).is_none() =>
+            {
+                Ok(Self::new(authn, preimage.session_id()))
+            }
+            _ => Self::write(history, authn, session.session_id()),
         }
     }
 }
@@ -115,7 +131,7 @@ impl Authz<Write, JobId> {
 
         let history = state.history();
         let session_id = history.job_session(job_id).ok_or_else(not_found)?;
-        let _session = Authz::write(history, authn, session_id, None)?;
+        let _session = Authz::write(history, authn, session_id)?;
         Ok(Self::new(authn, *job_id))
     }
 }

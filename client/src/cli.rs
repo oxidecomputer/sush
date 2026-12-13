@@ -34,14 +34,16 @@ use sush_common::authn::Identity;
 use sush_common::jobs::{
     Access, JobId, JobOutputState, JobOutputStream, JobStartRequest, JobStatus, JobStatusMap,
     Session, SessionClientNonce, SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce,
-    SignedJob, job_status_to_json_map,
+    SessionView, SignedJob, job_status_to_json_map,
 };
 use sush_common::keys::{KeyId, Signature, SshPublicKey};
 use sush_common::targets::{MAX_CUBBY, SledHealth, SledId, SledVersion, Target};
 use sush_common::version::VersionInfo;
 
 use crate::commands::{CommandError, GlobalArgs};
-use crate::context::{CommandContext, OutputFormat, StartedDisplay, StatusDisplayStyle};
+use crate::context::{
+    CommandContext, OutputFormat, SessionJob, StartedDisplay, StatusDisplayStyle,
+};
 use crate::{AuthzSigner, base_directories, quiet_write};
 
 const SESSION_FILE_NAME: &str = "session.json";
@@ -68,7 +70,7 @@ impl SavedSession {
 /// The client nonce of the pending session ceremony, and the sled whose
 /// server nonce it pairs with. Only one ceremony at a time is allowed;
 /// `session start-params` overwrites it, and `session start` consumes it.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Ceremony {
     baseboard: BaseboardId,
     client_nonce: SessionClientNonce,
@@ -82,6 +84,7 @@ pub struct Cli {
     watch: Arc<Mutex<Option<Watch>>>,
     session: Arc<Mutex<Option<Session>>>,
     details: Arc<Mutex<Option<SessionDetails>>>,
+    ceremony: Arc<Mutex<Option<Ceremony>>>,
     session_file: Option<PathBuf>,
     credentials: AuthzSigner,
 }
@@ -102,12 +105,13 @@ impl Cli {
             Ok(json) => match serde_json::from_slice::<SavedSession>(&json) {
                 Ok(SavedSession {
                     version: 1..=SESSION_FILE_VERSION,
-                    session,
+                    ceremony,
                     details,
-                    ..
+                    session,
                 }) => {
                     *self.session.lock().unwrap() = session;
                     *self.details.lock().unwrap() = details;
+                    *self.ceremony.lock().unwrap() = ceremony;
                 }
                 Ok(SavedSession { version, .. }) => {
                     eprintln!("❗ Ignoring a version {version} saved session")
@@ -138,36 +142,19 @@ impl Cli {
                 .is_none_or(|s| s.session_id() != session_id)
         {
             *self.details.lock().unwrap() = None;
-            self.save_session(Some(&session));
+            self.save(Some(&session));
             *session_guard = Some(session);
         }
         session_id
     }
 
-    fn saved_ceremony(&self) -> Option<Ceremony> {
-        let json = fs::read(self.session_file.as_ref()?).ok()?;
-        match serde_json::from_slice::<SavedSession>(&json) {
-            Ok(SavedSession {
-                version: SESSION_FILE_VERSION,
-                ceremony,
-                ..
-            }) => ceremony,
-            _ => None,
-        }
-    }
-
-    /// Rewrite the session file, preserving its ceremony.
-    fn save_session(&self, session: Option<&Session>) {
-        self.save(session, self.saved_ceremony());
-    }
-
-    fn save(&self, session: Option<&Session>, ceremony: Option<Ceremony>) {
+    fn save(&self, session: Option<&Session>) {
         let Some(path) = &self.session_file else {
             return;
         };
         let saved = SavedSession {
             version: SESSION_FILE_VERSION,
-            ceremony,
+            ceremony: self.ceremony.lock().unwrap().clone(),
             details: self.details.lock().unwrap().clone(),
             session: session.cloned(),
         };
@@ -372,16 +359,19 @@ impl CommandContext for Cli {
     }
 
     fn pending_ceremony(&self) -> Option<(BaseboardId, SessionClientNonce)> {
-        self.saved_ceremony()
+        self.ceremony
+            .lock()
+            .unwrap()
+            .clone()
             .map(|ceremony| (ceremony.baseboard, ceremony.client_nonce))
     }
 
     fn save_ceremony(&self, baseboard: &BaseboardId, client_nonce: SessionClientNonce) {
-        let ceremony = Ceremony {
+        *self.ceremony.lock().unwrap() = Some(Ceremony {
             baseboard: baseboard.clone(),
             client_nonce,
-        };
-        self.save(self.session.lock().unwrap().as_ref(), Some(ceremony));
+        });
+        self.save(self.session.lock().unwrap().as_ref());
     }
 
     fn session_id(&self) -> Option<SessionId> {
@@ -471,15 +461,19 @@ impl CommandContext for Cli {
         }
     }
 
-    fn session_details(&self) -> Option<SessionDetails> {
-        self.details.lock().unwrap().clone()
+    fn session_job(&self) -> SessionJob {
+        match self.details.lock().unwrap().clone() {
+            Some(details) => SessionJob::First(details),
+            None => SessionJob::Subsequent,
+        }
     }
 
     fn session_started(&mut self, session: Session, details: SessionDetails, show: bool) {
         let session_id = session.session_id();
         let mut session_guard = self.session.lock().unwrap();
         *self.details.lock().unwrap() = Some(details);
-        self.save(Some(&session), None);
+        *self.ceremony.lock().unwrap() = None;
+        self.save(Some(&session));
         *session_guard = Some(session);
         drop(session_guard);
         if !show {
@@ -497,7 +491,7 @@ impl CommandContext for Cli {
     fn first_job_started(&mut self) {
         let session_guard = self.session.lock().unwrap();
         if self.details.lock().unwrap().take().is_some() {
-            self.save_session(session_guard.as_ref());
+            self.save(session_guard.as_ref());
         }
     }
 
@@ -512,15 +506,30 @@ impl CommandContext for Cli {
         }
     }
 
-    fn session_pending(&mut self, current: SessionId, pending: SessionId) {
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId) {
         match self.get_output_format() {
             OutputFormat::Json => qprintln!(
                 "{}",
-                json!({"session_current": current, "session_pending": pending})
+                match current {
+                    SessionView::Visible(session) => {
+                        json!({"session_current": session.session_id(), "session_pending": pending})
+                    }
+                    SessionView::Hidden(session_id) => {
+                        json!({"session_hidden": session_id, "session_pending": pending})
+                    }
+                }
             ),
             OutputFormat::Text => {
-                self.note("✅ Current session");
-                qprintln!("   Session ID: {current}");
+                match current {
+                    SessionView::Visible(session) => {
+                        self.note("✅ Current session");
+                        qprintln!("   Session ID: {}", session.session_id());
+                    }
+                    SessionView::Hidden(session_id) => self.note(format!(
+                        "❗ Session `{session_id}` is active, \
+                            but you have not been granted access to it"
+                    )),
+                }
                 self.note(format!(
                     "❗ Session `{pending}` is pending, and will start with the next job"
                 ));
@@ -534,7 +543,7 @@ impl CommandContext for Cli {
             && session.session_id() == *session_id
         {
             let _ = session_guard.take();
-            self.save_session(None);
+            self.save(None);
         }
         match self.get_output_format() {
             OutputFormat::Json => qprintln!("{}", json!({"session_stopped": session_id})),
@@ -651,7 +660,7 @@ impl CommandContext for Cli {
     ) {
         if let Some(session) = self.session.lock().unwrap().as_mut() {
             session.job_started(job.to_owned());
-            self.save_session(Some(session));
+            self.save(Some(session));
         }
         if matches!(display, StartedDisplay::None) {
             return;
@@ -705,7 +714,7 @@ impl CommandContext for Cli {
             None => false,
         };
         if skipped {
-            self.save_session(session_guard.as_ref());
+            self.save(session_guard.as_ref());
             match self.get_output_format() {
                 OutputFormat::Json => qprintln!("{}", json!({"job_skipped": job_id})),
                 OutputFormat::Text => self.note(format!("✅ Skipped job `{job_id}`")),

@@ -60,7 +60,9 @@ use sush_common::version::VersionInfo;
 
 use crate::ByteStream;
 use crate::config::{ConfigError, SuppliedOptions, parse_and_merge_config};
-use crate::context::{Authz, CommandContext, OutputFormat, StartedDisplay, StatusDisplayStyle};
+use crate::context::{
+    Authz, CommandContext, OutputFormat, SessionJob, StartedDisplay, StatusDisplayStyle,
+};
 use crate::identity::{IdentityError, SshAgentConnection};
 use crate::interactive::interactive_job;
 #[cfg(feature = "permslip")]
@@ -1082,7 +1084,7 @@ async fn session(
                 .await?
                 .into_inner();
             if session_id.is_none()
-                && ctx.session_details().is_some()
+                && let SessionJob::First(_) = ctx.session_job()
                 && let Some(pending) = ctx.session_id()
             {
                 let current = match &view {
@@ -1090,7 +1092,7 @@ async fn session(
                     SessionView::Hidden(session_id) => *session_id,
                 };
                 if current != pending {
-                    ctx.session_pending(current, pending);
+                    ctx.session_pending(&view, pending);
                     return Ok(());
                 }
             }
@@ -1420,10 +1422,9 @@ async fn job(
                             && ctx.next_job_id().ok() == Some(job_id) =>
                     {
                         let error = Box::new(error);
-                        Err(if ctx.session_details().is_some() {
-                            CommandError::FirstJobNotStarted(job_id, error)
-                        } else {
-                            CommandError::JobNotStarted(job_id, error)
+                        Err(match ctx.session_job() {
+                            SessionJob::First(_) => CommandError::FirstJobNotStarted(job_id, error),
+                            SessionJob::Subsequent => CommandError::JobNotStarted(job_id, error),
                         })
                     }
                     result => result,
@@ -1448,7 +1449,7 @@ async fn job(
             let Some(session_id) = ctx.session_id() else {
                 return Err(CommandError::MissingSession);
             };
-            if ctx.session_details().is_some() {
+            if let SessionJob::First(_) = ctx.session_job() {
                 return Err(CommandError::FirstJobSkip);
             }
             let job_id = match job_id {
@@ -1585,7 +1586,8 @@ async fn job_start(
         max_fsize,
     } = limits.as_limits();
     let details = ctx
-        .session_details()
+        .session_job()
+        .into_details()
         .filter(|_| ctx.session_id() == Some(job.payload().session_id()));
     let mut start_ctx = ctx.clone();
     let start = async {
@@ -1983,7 +1985,7 @@ async fn job_start_request(
         };
 
     if let Some(client) = client {
-        let details = ctx.session_details();
+        let details = ctx.session_job().into_details();
         with_login(ctx, client, async || {
             let mut preflight = client
                 .job_preflight()

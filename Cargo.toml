@@ -26,6 +26,7 @@ dropshot = "0.18"
 dropshot-api-manager = "0.9.1"
 dropshot-api-manager-types = "0.9.1"
 ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
+form_urlencoded = "1"
 function_name = "0.3"
 futures = "0.3"
 hex = "0.4"

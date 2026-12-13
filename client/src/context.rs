@@ -17,7 +17,7 @@ use sush_api::SessionDetails;
 use sush_common::authn::{BoundRequest, Credentials, Identity, RequestKey};
 use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobStartRequest, JobStatusMap, Session, SessionClientNonce,
-    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SignedJob,
+    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SessionView, SignedJob,
 };
 use sush_common::keys::{KeyId, SshPublicKey};
 use sush_common::targets::SledVersion;
@@ -80,6 +80,27 @@ pub enum StatusDisplayStyle {
     #[default]
     Medium,
     Full,
+}
+
+/// Where the next job occurs in its session. Homologous to the
+/// same-named type in the server, except has `SessionDetails`
+/// instead of a `SessionPreimage`.
+#[derive(Debug)]
+pub enum SessionJob {
+    /// The job starts the session.
+    First(SessionDetails),
+
+    /// The job continues the session.
+    Subsequent,
+}
+
+impl SessionJob {
+    pub fn into_details(self) -> Option<SessionDetails> {
+        match self {
+            Self::First(details) => Some(details),
+            Self::Subsequent => None,
+        }
+    }
 }
 
 /// What to show when a job starts.
@@ -159,8 +180,8 @@ pub trait CommandContext: Clone + Send + Sync {
         None
     }
     fn save_ceremony(&self, _baseboard: &BaseboardId, _client_nonce: SessionClientNonce) {}
-    fn session_details(&self) -> Option<SessionDetails> {
-        None
+    fn session_job(&self) -> SessionJob {
+        SessionJob::Subsequent
     }
     fn first_job_started(&mut self) {}
     fn session_id(&self) -> Option<SessionId>;
@@ -176,7 +197,7 @@ pub trait CommandContext: Clone + Send + Sync {
     );
     fn session_started(&mut self, session: Session, details: SessionDetails, show: bool);
     fn session_joined(&mut self, session: Session, force: bool);
-    fn session_pending(&mut self, current: SessionId, pending: SessionId);
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId);
     fn session_stopped(&mut self, session_id: &SessionId);
     fn access_allowed(&mut self, key_id: &KeyId, access: Access);
     fn access_denied(&mut self, key_id: &KeyId);
