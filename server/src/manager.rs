@@ -703,7 +703,9 @@ pub async fn read_certs(paths: &[impl AsRef<Path>]) -> Result<Vec<Certificate>, 
     Ok(anchors)
 }
 
-/// Where a submitted job occurs in its session.
+/// Where a submitted job occurs in its session. Homologous to the
+/// same-named type in the client, except has a `SessionPreimage`
+/// instead of `SessionDetails`.
 #[derive(Debug)]
 pub enum SessionJob {
     /// The job starts the session.

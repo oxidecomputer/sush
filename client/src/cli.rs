@@ -41,7 +41,9 @@ use sush_common::targets::{MAX_CUBBY, SledHealth, SledId, SledVersion, Target};
 use sush_common::version::VersionInfo;
 
 use crate::commands::{CommandError, GlobalArgs};
-use crate::context::{CommandContext, OutputFormat, StartedDisplay, StatusDisplayStyle};
+use crate::context::{
+    CommandContext, OutputFormat, SessionJob, StartedDisplay, StatusDisplayStyle,
+};
 use crate::{AuthzSigner, base_directories, quiet_write};
 
 const SESSION_FILE_NAME: &str = "session.json";
@@ -459,8 +461,11 @@ impl CommandContext for Cli {
         }
     }
 
-    fn session_details(&self) -> Option<SessionDetails> {
-        self.details.lock().unwrap().clone()
+    fn session_job(&self) -> SessionJob {
+        match self.details.lock().unwrap().clone() {
+            Some(details) => SessionJob::First(details),
+            None => SessionJob::Subsequent,
+        }
     }
 
     fn session_started(&mut self, session: Session, details: SessionDetails, show: bool) {

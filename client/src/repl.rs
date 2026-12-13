@@ -32,7 +32,9 @@ use sush_common::version::VersionInfo;
 use crate::cli::Cli;
 use crate::commands::{ClientCommand, ClientHandle, CommandError, GlobalArgs};
 use crate::config::{ConfigOptions, SuppliedOptions, parse_with_config};
-use crate::context::{CommandContext, OutputFormat, StartedDisplay, StatusDisplayStyle};
+use crate::context::{
+    CommandContext, OutputFormat, SessionJob, StartedDisplay, StatusDisplayStyle,
+};
 use crate::{AuthzSigner, PREFIX, base_directories};
 
 const HISTORY_FILE: &str = "history.txt";
@@ -285,8 +287,8 @@ impl CommandContext for Repl {
         self.cli.save_ceremony(baseboard, client_nonce)
     }
 
-    fn session_details(&self) -> Option<SessionDetails> {
-        self.cli.session_details()
+    fn session_job(&self) -> SessionJob {
+        self.cli.session_job()
     }
 
     fn first_job_started(&mut self) {

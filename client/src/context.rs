@@ -82,6 +82,27 @@ pub enum StatusDisplayStyle {
     Full,
 }
 
+/// Where the next job occurs in its session. Homologous to the
+/// same-named type in the server, except has `SessionDetails`
+/// instead of a `SessionPreimage`.
+#[derive(Debug)]
+pub enum SessionJob {
+    /// The job starts the session.
+    First(SessionDetails),
+
+    /// The job continues the session.
+    Subsequent,
+}
+
+impl SessionJob {
+    pub fn into_details(self) -> Option<SessionDetails> {
+        match self {
+            Self::First(details) => Some(details),
+            Self::Subsequent => None,
+        }
+    }
+}
+
 /// What to show when a job starts.
 #[derive(Clone, Copy, Debug)]
 pub enum StartedDisplay {
@@ -159,8 +180,8 @@ pub trait CommandContext: Clone + Send + Sync {
         None
     }
     fn save_ceremony(&self, _baseboard: &BaseboardId, _client_nonce: SessionClientNonce) {}
-    fn session_details(&self) -> Option<SessionDetails> {
-        None
+    fn session_job(&self) -> SessionJob {
+        SessionJob::Subsequent
     }
     fn first_job_started(&mut self) {}
     fn session_id(&self) -> Option<SessionId>;
