@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 camino.workspace = true
 chrono.workspace = true
-dropshot-api-manager-types.workspace = true
+dropshot.workspace = true
 form_urlencoded.workspace = true
 http.workspace = true
 http-body-util.workspace = true
