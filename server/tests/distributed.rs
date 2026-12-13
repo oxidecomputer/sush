@@ -35,6 +35,7 @@ use sush_server::executor::PathIsolation;
 use sush_server::gossip::spawn_gossip;
 use sush_server::locker::Locker;
 use sush_server::locker::bookmark::BOOKMARK;
+use sush_server::manager::SessionJob;
 use sush_server::messages::v0::{Event, JobEvent, JobRequest, Message, Request};
 use sush_server::output::JobOutputDir;
 use sush_server::state::GossipNetwork;
@@ -547,15 +548,17 @@ async fn session_check_admits_session_details() {
         details,
         preimage,
     } = ceremony(&a.mgr, &authn, 1);
+    let first = SessionJob::First(preimage);
+    let subsequent = SessionJob::Subsequent(session_id);
     assert!(matches!(
-        a.mgr.session_check(session_id, None),
+        a.mgr.session_check(&subsequent),
         Err(JobError::NoSession)
     ));
-    a.mgr.session_check(session_id, Some(&preimage)).unwrap();
+    a.mgr.session_check(&first).unwrap();
 
     let mut session = Session::new(session_id);
     start_session(&a, &authn, &mut root, &mut session, details).await;
-    a.mgr.session_check(session_id, None).unwrap();
+    a.mgr.session_check(&subsequent).unwrap();
 
     let Ceremony {
         session_id: successor,
@@ -564,11 +567,11 @@ async fn session_check_admits_session_details() {
     } = ceremony(&a.mgr, &authn, 2);
     start_session(&a, &authn, &mut root, &mut Session::new(successor), details).await;
     assert!(matches!(
-        a.mgr.session_check(session_id, None),
+        a.mgr.session_check(&subsequent),
         Err(JobError::SessionNotCurrent(_))
     ));
     assert!(matches!(
-        a.mgr.session_check(session_id, Some(&preimage)),
+        a.mgr.session_check(&first),
         Err(JobError::SessionNotCurrent(_))
     ));
 

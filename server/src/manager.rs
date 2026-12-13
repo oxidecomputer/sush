@@ -297,32 +297,33 @@ impl JobManager {
         SessionServerNonce::compute(&self.secret, authn, latest)
     }
 
-    fn session_preimage(
+    /// Check the session details sent with a job in `session_id`, and
+    /// return whether the job starts that session or continues it.
+    fn check_session_details(
         &self,
         authn: &KeyId,
         session_id: SessionId,
-        details: Option<&SessionDetails>,
-    ) -> Result<Option<SessionPreimage>, JobError> {
-        let Some(SessionDetails {
-            baseboard,
-            client_nonce,
-            signer_nonce,
-            seq,
-        }) = details
-        else {
-            return Ok(None);
-        };
+        details: &SessionDetails,
+    ) -> Result<SessionJob, JobError> {
         if self
             .state
             .borrow()
             .session()
             .is_some_and(|session| session.session_id() == session_id)
         {
-            return Ok(None);
+            return Ok(SessionJob::Subsequent(session_id));
         }
+
+        let SessionDetails {
+            baseboard,
+            client_nonce,
+            signer_nonce,
+            seq,
+        } = details;
         if baseboard != self.own_baseboard() {
             return Err(JobError::OtherSled(session_id, baseboard.clone()));
         }
+
         let preimage = SessionPreimage {
             baseboard: baseboard.clone(),
             sush_nonce: SessionSushNonce::compute(*client_nonce, self.server_nonce(authn)),
@@ -332,21 +333,20 @@ impl JobManager {
         if preimage.session_id() != session_id {
             return Err(JobError::StaleNonce(session_id));
         }
-        Ok(Some(preimage))
+
+        Ok(SessionJob::First(preimage))
     }
 
     /// This sled accepts a job only if the job's session is active here,
-    /// or if the job carries its session's details to begin it.
+    /// or if the job is its session's first and would begin it.
     /// The state machine makes the final decision; this check fails fast.
-    pub fn session_check(
-        &self,
-        session_id: SessionId,
-        preimage: Option<&SessionPreimage>,
-    ) -> Result<(), JobError> {
-        let state = self.state.borrow();
-        let rank = state.rank();
+    pub fn session_check(&self, session: &SessionJob) -> Result<(), JobError> {
+        let session_id = session.session_id();
+        let rank = self.state.borrow().rank();
         if rank.is_some_and(|(_, active)| active == session_id)
-            || preimage.is_some_and(|preimage| Some((preimage.seq, session_id)) > rank)
+            || session
+                .preimage()
+                .is_some_and(|preimage| Some((preimage.seq, session_id)) > rank)
         {
             return Ok(());
         }
@@ -372,7 +372,7 @@ impl JobManager {
         job_id: JobId,
     ) -> Result<(), JobError> {
         self.currency_check(session_id)?;
-        self.write_check(authn, session_id, None)?;
+        self.write_check(authn, session_id)?;
         if let Some(session) = self.session(authn)
             && session.next_job_id() != job_id
         {
@@ -424,17 +424,13 @@ impl JobManager {
     }
 
     /// Check that an identity has full read-write access to a session.
-    fn write_check(
-        &self,
-        authn: &KeyId,
-        session_id: SessionId,
-        preimage: Option<&SessionPreimage>,
-    ) -> Result<(), JobError> {
-        let state = self.state.borrow();
-        let access = match state.history().session_access(&session_id) {
-            Some(access) => access.access(authn),
-            None => preimage.is_some().then_some(Access::ReadWrite),
-        };
+    fn write_check(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
+        let access = self
+            .state
+            .borrow()
+            .history()
+            .session_access(&session_id)
+            .and_then(|access| access.access(authn));
         match access {
             Some(Access::ReadWrite) => Ok(()),
             _ => Err(JobError::NoWriteAccess),
@@ -495,8 +491,11 @@ impl JobManager {
             return Err(JobError::InteractiveTarget);
         }
         let session_id = payload.session_id();
-        let preimage = self.session_preimage(authn, session_id, details)?;
-        let sleds = self.preflight(authn, session_id, payload.target(), preimage.as_ref())?;
+        let session = match details {
+            Some(details) => self.check_session_details(authn, session_id, details)?,
+            None => SessionJob::Subsequent(session_id),
+        };
+        let sleds = self.preflight(authn, &session, payload.target())?;
 
         // Submit the job for execution.
         let wait = params.wait.to_owned();
@@ -504,8 +503,10 @@ impl JobManager {
             via: None,
             ..params
         };
-        let rank = preimage.as_ref().map(|preimage| (preimage.seq, session_id));
-        let request = JobRequest::Start(job, params, sleds.clone(), preimage);
+        let rank = session
+            .preimage()
+            .map(|preimage| (preimage.seq, session_id));
+        let request = JobRequest::Start(job, params, sleds.clone(), session.into_preimage());
         self.job_request(authn, request).await?;
         if let Some(rank) = rank {
             self.wait_for(|state| {
@@ -525,19 +526,31 @@ impl JobManager {
         target: &Target,
         details: Option<&SessionDetails>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
-        let preimage = self.session_preimage(authn, session_id, details)?;
-        self.preflight(authn, session_id, target, preimage.as_ref())
+        let session = match details {
+            Some(details) => self.check_session_details(authn, session_id, details)?,
+            None => SessionJob::Subsequent(session_id),
+        };
+        self.preflight(authn, &session, target)
     }
 
     fn preflight(
         &self,
         authn: &KeyId,
-        session_id: SessionId,
+        session: &SessionJob,
         target: &Target,
-        preimage: Option<&SessionPreimage>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
-        self.session_check(session_id, preimage)?;
-        self.write_check(authn, session_id, preimage)?;
+        self.session_check(session)?;
+        match session {
+            // The submitter of the first job will own the new session.
+            SessionJob::First(preimage)
+                if self
+                    .state
+                    .borrow()
+                    .history()
+                    .session_access(&preimage.session_id())
+                    .is_none() => {}
+            _ => self.write_check(authn, session.session_id())?,
+        }
         self.reachable_targets(target)
     }
 
@@ -568,7 +581,7 @@ impl JobManager {
             .history()
             .job_session(job_id)
             .ok_or_else(|| JobError::JobNotFound(job_id.to_owned()))?;
-        self.write_check(authn, session_id, None)?;
+        self.write_check(authn, session_id)?;
         self.job_request(authn, JobRequest::Stop(job_id.to_owned()))
             .await?;
         let sleds = self
@@ -692,6 +705,41 @@ pub async fn read_certs(paths: &[impl AsRef<Path>]) -> Result<Vec<Certificate>, 
         anchors.push(Certificate::from_pem(&pem).map_err(KeyError::from)?);
     }
     Ok(anchors)
+}
+
+/// Where a submitted job occurs in its session. Homologous to the
+/// same-named type in the client, except has a `SessionPreimage`
+/// instead of `SessionDetails`.
+#[derive(Debug)]
+pub enum SessionJob {
+    /// The job starts the session.
+    First(SessionPreimage),
+
+    /// The job continues the session.
+    Subsequent(SessionId),
+}
+
+impl SessionJob {
+    pub fn session_id(&self) -> SessionId {
+        match self {
+            Self::First(preimage) => preimage.session_id(),
+            Self::Subsequent(session_id) => *session_id,
+        }
+    }
+
+    pub fn preimage(&self) -> Option<&SessionPreimage> {
+        match self {
+            Self::First(preimage) => Some(preimage),
+            Self::Subsequent(_) => None,
+        }
+    }
+
+    fn into_preimage(self) -> Option<SessionPreimage> {
+        match self {
+            Self::First(preimage) => Some(preimage),
+            Self::Subsequent(_) => None,
+        }
+    }
 }
 
 // See tests in `tests/src/manager_tests.rs`
