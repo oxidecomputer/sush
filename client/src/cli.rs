@@ -34,7 +34,7 @@ use sush_common::authn::Identity;
 use sush_common::jobs::{
     Access, JobId, JobOutputState, JobOutputStream, JobStartRequest, JobStatus, JobStatusMap,
     Session, SessionClientNonce, SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce,
-    SignedJob, job_status_to_json_map,
+    SessionView, SignedJob, job_status_to_json_map,
 };
 use sush_common::keys::{KeyId, Signature, SshPublicKey};
 use sush_common::targets::{MAX_CUBBY, SledHealth, SledId, SledVersion, Target};
@@ -506,15 +506,30 @@ impl CommandContext for Cli {
         }
     }
 
-    fn session_pending(&mut self, current: SessionId, pending: SessionId) {
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId) {
         match self.get_output_format() {
             OutputFormat::Json => qprintln!(
                 "{}",
-                json!({"session_current": current, "session_pending": pending})
+                match current {
+                    SessionView::Visible(session) => {
+                        json!({"session_current": session.session_id(), "session_pending": pending})
+                    }
+                    SessionView::Hidden(session_id) => {
+                        json!({"session_hidden": session_id, "session_pending": pending})
+                    }
+                }
             ),
             OutputFormat::Text => {
-                self.note("✅ Current session");
-                qprintln!("   Session ID: {current}");
+                match current {
+                    SessionView::Visible(session) => {
+                        self.note("✅ Current session");
+                        qprintln!("   Session ID: {}", session.session_id());
+                    }
+                    SessionView::Hidden(session_id) => self.note(format!(
+                        "❗ Session `{session_id}` is active, \
+                            but you have not been granted access to it"
+                    )),
+                }
                 self.note(format!(
                     "❗ Session `{pending}` is pending, and will start with the next job"
                 ));

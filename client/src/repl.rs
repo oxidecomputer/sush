@@ -23,7 +23,7 @@ use sush_api::SessionDetails;
 use sush_common::authn::Identity;
 use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobStartRequest, JobStatusMap, Session, SessionClientNonce,
-    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SignedJob,
+    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SessionView, SignedJob,
 };
 use sush_common::keys::{KeyId, SshPublicKey};
 use sush_common::targets::SledVersion;
@@ -320,7 +320,7 @@ impl CommandContext for Repl {
         self.cli.session_joined(session, force)
     }
 
-    fn session_pending(&mut self, current: SessionId, pending: SessionId) {
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId) {
         self.cli.session_pending(current, pending)
     }
 

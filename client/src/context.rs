@@ -17,7 +17,7 @@ use sush_api::SessionDetails;
 use sush_common::authn::{BoundRequest, Credentials, Identity, RequestKey};
 use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobStartRequest, JobStatusMap, Session, SessionClientNonce,
-    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SignedJob,
+    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SessionView, SignedJob,
 };
 use sush_common::keys::{KeyId, SshPublicKey};
 use sush_common::targets::SledVersion;
@@ -197,7 +197,7 @@ pub trait CommandContext: Clone + Send + Sync {
     );
     fn session_started(&mut self, session: Session, details: SessionDetails, show: bool);
     fn session_joined(&mut self, session: Session, force: bool);
-    fn session_pending(&mut self, current: SessionId, pending: SessionId);
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId);
     fn session_stopped(&mut self, session_id: &SessionId);
     fn access_allowed(&mut self, key_id: &KeyId, access: Access);
     fn access_denied(&mut self, key_id: &KeyId);

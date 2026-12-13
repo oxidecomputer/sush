@@ -1092,7 +1092,7 @@ async fn session(
                     SessionView::Hidden(session_id) => *session_id,
                 };
                 if current != pending {
-                    ctx.session_pending(current, pending);
+                    ctx.session_pending(&view, pending);
                     return Ok(());
                 }
             }
