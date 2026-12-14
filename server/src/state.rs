@@ -779,8 +779,14 @@ impl State {
                     self.enqueue_job(log, now, queued, actor);
                     outputs.extend(self.release_ready_jobs(log, now, network));
                 } else {
-                    self.history
-                        .set_job_request(&job, self.session.queued_jobs());
+                    // Only extend history if we have write access. But we emit
+                    // a `Skipped` event regardless, so as not to keep a client
+                    // waiting until timeout.
+                    if let Ok(_authz) = Authz::write(&self.history, actor, session_id) {
+                        self.history
+                            .set_job_request(&job, self.session.queued_jobs());
+                    }
+
                     let job_id = *signed.job_id();
                     warn!(
                         log, "skipping job for inactive session";
@@ -2169,6 +2175,36 @@ mod test {
                 .and_then(|status| status.get(&baseboard())),
             Some(JobStatus::Cancelled { .. })
         ));
+    }
+
+    /// A job for an ended session is skipped, and its request is
+    /// recorded only for an identity with write access.
+    #[tokio::test]
+    async fn ended_session_authz() {
+        let (mut root, mut sim, preimage, session) = sim_with_session().await;
+        let owner = root.key_id().clone();
+        let guest = self::root().key_id().clone();
+        let session_id = session.session_id();
+        let first = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
+        sim.request(Request::job(owner.clone(), start_first(first, preimage)));
+        sim.request(Request::session(
+            owner.clone(),
+            SessionRequest::Stop(session_id),
+        ));
+
+        for (actor, recorded) in [(guest, false), (owner, true)] {
+            let job_id = JobId::random();
+            let signed = signed_job(&mut root, job_id, session_id, "true").await;
+            let outputs = sim.request(Request::job(actor, start(signed)));
+            assert!(outputs.iter().any(|o| matches!(
+                o,
+                Output::Gossip(Message::Event(
+                    _,
+                    Event::Job(JobEvent::Skipped(id, _, SkipReason::SessionEnded)),
+                )) if *id == job_id
+            )));
+            assert_eq!(sim.state.get_job_request(&job_id).is_some(), recorded);
+        }
     }
 
     /// Sessions must not be resumed across networks.
