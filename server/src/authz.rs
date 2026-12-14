@@ -99,7 +99,7 @@ impl Authz<Write, SessionId> {
             .and_then(|access| access.access(authn));
         match access {
             Some(Access::ReadWrite) => Ok(Self::new(authn, session_id)),
-            _ => Err(JobError::NoWriteAccess),
+            None | Some(Access::ReadOnly) => Err(JobError::NoWriteAccess),
         }
     }
 
