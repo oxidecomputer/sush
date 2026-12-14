@@ -118,10 +118,13 @@ impl JobEntry {
         }
     }
 
-    fn status(&self) -> &JobStatusMap {
+    /// Return the job's status by sled, once it has any.
+    fn status(&self) -> Option<&JobStatusMap> {
         use JobEntry::*;
         match self {
-            Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => status,
+            Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => {
+                Some(status).filter(|status| !status.is_empty())
+            }
         }
     }
 
@@ -130,10 +133,6 @@ impl JobEntry {
         match self {
             Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => status,
         }
-    }
-
-    fn has_status(&self) -> bool {
-        !self.status().is_empty()
     }
 }
 
@@ -175,10 +174,7 @@ impl JobHistory {
 
     /// Get the last known status of a job.
     pub fn get_job_status(&self, job_id: &JobId) -> Option<&JobStatusMap> {
-        self.jobs
-            .get(job_id)
-            .filter(|job| job.has_status())
-            .map(JobEntry::status)
+        self.jobs.get(job_id).and_then(JobEntry::status)
     }
 
     pub fn get_job_request(&self, job_id: &JobId) -> Option<&VerifiedJob> {
@@ -335,20 +331,27 @@ impl JobHistory {
     /// it may be the *start* event of a job that's still running,
     /// whose terminal event (and thus later `causal_jobs` entry)
     /// hasn't happened yet. We only ever evict full job entries,
-    /// and only for jobs that aren't currently running anywhere
-    /// or queued locally.
+    /// and only for jobs that aren't currently running anywhere,
+    /// queued locally, or awaiting their first status.
     fn gc(&mut self, queued: Option<&QueuedJobs>) {
         // Do nothing if we've still got room.
         if self.jobs.len() <= MAX_HISTORY {
             return;
         }
 
-        // Collect jobs ineligible for eviction.
+        // Queued jobs, running jobs, and jobs in the current session
+        // still awaiting status will not be collected.
         let mut ineligible = BTreeSet::new();
         if let Some(queued) = queued {
             ineligible.extend(queued.iter().map(|queued| *queued.job.job_id()));
         }
         ineligible.extend(self.running.keys().map(|(id, _)| *id));
+        ineligible.extend(
+            self.jobs
+                .iter()
+                .filter(|job| job.status().is_none() && job.session_id() == self.latest_session)
+                .map(|job| *job.job_id()),
+        );
 
         // Cache causal jobs.
         let causal = self
@@ -362,11 +365,11 @@ impl JobHistory {
         // to a low-water mark to amortize the cost of the setup above.
         let low_water_mark = MAX_HISTORY - MAX_HISTORY / 16;
         let excess = self.jobs.len() - low_water_mark;
-        let without_status = self.jobs.iter().filter(|job| !job.has_status());
+        let without_status = self.jobs.iter().filter(|job| job.status().is_none());
         let acausal = self
             .jobs
             .iter()
-            .filter(|job| job.has_status() && !causal.contains(job.job_id()));
+            .filter(|job| job.status().is_some() && !causal.contains(job.job_id()));
         let mut evict = BTreeSet::new();
         for job_id in without_status
             .chain(acausal)
@@ -390,9 +393,8 @@ impl JobHistory {
             .iter()
             .filter_map(JobEntry::session_id)
             .collect::<BTreeSet<_>>();
-        let latest = self.latest_session;
         self.session_access
-            .retain(|id, _| referenced.contains(id) || Some(*id) == latest);
+            .retain(|id, _| referenced.contains(id) || Some(*id) == self.latest_session);
     }
 
     /// Iterate over each job's ID, request, and status map, acausal
@@ -403,9 +405,14 @@ impl JobHistory {
         let mut acausal = self
             .jobs
             .iter()
-            .filter(|job| job.has_status() && !causal.contains(job.job_id()))
+            .filter(|job| job.status().is_some() && !causal.contains(job.job_id()))
             .collect::<Vec<_>>();
-        acausal.sort_by_key(|job| Reverse(job.status().values().map(JobStatus::time).max()));
+        acausal.sort_by_key(|job| {
+            Reverse(
+                job.status()
+                    .and_then(|status| status.values().map(JobStatus::time).max()),
+            )
+        });
         let mut seen = BTreeSet::new();
         acausal
             .into_iter()
@@ -416,7 +423,7 @@ impl JobHistory {
                     .filter_map(move |(_, id, _)| seen.insert(id).then_some(id))
                     .filter_map(|id| self.jobs.get(id)),
             )
-            .map(|job| (job.job_id(), job.request(), job.status()))
+            .filter_map(|job| Some((job.job_id(), job.request(), job.status()?)))
     }
 }
 
@@ -583,6 +590,29 @@ mod tests {
         let authz = writer(&mut history, session);
         history.set_job_request(&authz, &request(job, session).await, None);
         assert!(history.get_job_request(&job).is_some());
+    }
+
+    #[tokio::test]
+    async fn eviction_spares_jobs_awaiting_status() {
+        let mut history = JobHistory::default();
+        let sled = baseboard(1);
+        let fill = |history: &mut JobHistory| {
+            for _ in 0..=MAX_HISTORY {
+                let job = JobId::random();
+                history.set_job_status(&job, &sled, error(job), None, None);
+            }
+        };
+
+        let session = SessionId::random();
+        let job = JobId::random();
+        let authz = writer(&mut history, session);
+        history.set_job_request(&authz, &request(job, session).await, None);
+        fill(&mut history);
+        assert!(history.get_job_request(&job).is_some());
+
+        history.start_session(SessionId::random(), &KeyId::random());
+        fill(&mut history);
+        assert!(history.get_job_request(&job).is_none());
     }
 
     #[tokio::test]
