@@ -117,10 +117,13 @@ impl JobEntry {
         }
     }
 
-    fn status(&self) -> &JobStatusMap {
+    /// Return the job's status by sled, once it has any.
+    fn status(&self) -> Option<&JobStatusMap> {
         use JobEntry::*;
         match self {
-            Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => status,
+            Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => {
+                Some(status).filter(|status| !status.is_empty())
+            }
         }
     }
 
@@ -129,10 +132,6 @@ impl JobEntry {
         match self {
             Requested { status, .. } | Skipped { status, .. } | Reported { status, .. } => status,
         }
-    }
-
-    fn has_status(&self) -> bool {
-        !self.status().is_empty()
     }
 }
 
@@ -182,10 +181,7 @@ impl JobHistory {
 
     /// Get the last known status of a job.
     pub fn get_job_status(&self, job_id: &JobId) -> Option<&JobStatusMap> {
-        self.jobs
-            .get(job_id)
-            .filter(|job| job.has_status())
-            .map(JobEntry::status)
+        self.jobs.get(job_id).and_then(JobEntry::status)
     }
 
     pub fn get_job_request(&self, job_id: &JobId) -> Option<&VerifiedJob> {
@@ -343,7 +339,7 @@ impl JobHistory {
         ineligible.extend(
             self.jobs
                 .iter()
-                .filter(|job| !job.has_status() && job.session_id() == self.latest_session)
+                .filter(|job| job.status().is_none() && job.session_id() == self.latest_session)
                 .map(|job| *job.job_id()),
         );
 
@@ -359,11 +355,11 @@ impl JobHistory {
         // to a low-water mark to amortize the cost of the setup above.
         let low_water_mark = MAX_HISTORY - MAX_HISTORY / 16;
         let excess = self.jobs.len() - low_water_mark;
-        let without_status = self.jobs.iter().filter(|job| !job.has_status());
+        let without_status = self.jobs.iter().filter(|job| job.status().is_none());
         let acausal = self
             .jobs
             .iter()
-            .filter(|job| job.has_status() && !causal.contains(job.job_id()));
+            .filter(|job| job.status().is_some() && !causal.contains(job.job_id()));
         let mut evict = BTreeSet::new();
         for job_id in without_status
             .chain(acausal)
@@ -399,9 +395,14 @@ impl JobHistory {
         let mut acausal = self
             .jobs
             .iter()
-            .filter(|job| job.has_status() && !causal.contains(job.job_id()))
+            .filter(|job| job.status().is_some() && !causal.contains(job.job_id()))
             .collect::<Vec<_>>();
-        acausal.sort_by_key(|job| Reverse(job.status().values().map(JobStatus::time).max()));
+        acausal.sort_by_key(|job| {
+            Reverse(
+                job.status()
+                    .and_then(|status| status.values().map(JobStatus::time).max()),
+            )
+        });
         let mut seen = BTreeSet::new();
         acausal
             .into_iter()
@@ -412,7 +413,7 @@ impl JobHistory {
                     .filter_map(move |(_, id, _)| seen.insert(id).then_some(id))
                     .filter_map(|id| self.jobs.get(id)),
             )
-            .map(|job| (job.job_id(), job.request(), job.status()))
+            .filter_map(|job| Some((job.job_id(), job.request(), job.status()?)))
     }
 }
 
