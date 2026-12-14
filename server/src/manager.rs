@@ -15,6 +15,7 @@ use sled_hardware_types::BaseboardId;
 use slog::{Logger, info, o};
 use tokio::fs::read;
 use tokio::select;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -46,6 +47,9 @@ use crate::state::{GossipNetwork, State, StateManager};
 
 /// Maximum amount of time we're willing to wait for job start or stop.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Maximum number of requests queued for the state manager.
+const MAX_QUEUED_REQUESTS: usize = 64;
 
 /// Maximum number of jobs in one page of history.
 const MAX_HISTORY_LIMIT: u32 = 1_000;
@@ -108,7 +112,7 @@ impl JobManager {
         shutdown: CancellationToken,
     ) -> Result<Self, JobError> {
         info!(log, "starting sush"; "version" => LONG_VERSION);
-        let (tx_req, rx_req) = mpsc::channel(16);
+        let (tx_req, rx_req) = mpsc::channel(MAX_QUEUED_REQUESTS);
         let requests = ReceiverStream::new(rx_req);
         let secret = Nonce::random();
         let boundary = Arc::new(BoundaryStore::new(&log, locker));
@@ -170,37 +174,35 @@ impl JobManager {
         rows
     }
 
-    async fn send(&self, request: Request) -> Result<(), JobError> {
-        self.tx_req
-            .send(request)
-            .await
-            .map_err(|_| JobError::ChannelClosed)
+    fn send(&self, request: Request) -> Result<(), JobError> {
+        self.tx_req.try_send(request).map_err(|error| match error {
+            TrySendError::Full(_) => JobError::TooManyRequests,
+            TrySendError::Closed(_) => JobError::ChannelClosed,
+        })
     }
 
     /// Send a request about the session checked by `authz`.
-    async fn session_request(
+    fn session_request(
         &self,
         authz: &Authz<Owner, SessionId>,
         request: impl FnOnce(SessionId) -> SessionRequest,
     ) -> Result<(), JobError> {
         let request = request(*authz.target());
         self.send(Request::session(authz.actor().clone(), request))
-            .await
     }
 
     /// Skip a job in the session checked by `authz`.
-    async fn skip_request(
+    fn skip_request(
         &self,
         authz: &Authz<impl AtLeast<Write>, SessionId>,
         job_id: JobId,
     ) -> Result<(), JobError> {
         let request = SessionRequest::Skip(*authz.target(), job_id);
         self.send(Request::session(authz.actor().clone(), request))
-            .await
     }
 
     /// Start a job in the session checked by `authz`.
-    async fn job_start_request(
+    fn job_start_request(
         &self,
         authz: &Authz<impl AtLeast<Write>, SessionId>,
         job: SignedJob,
@@ -213,17 +215,12 @@ impl JobManager {
         }
         let request = JobRequest::Start(job, params, sleds, preimage);
         self.send(Request::job(authz.actor().clone(), request))
-            .await
     }
 
     /// Stop the job checked by `authz`.
-    async fn job_stop_request(
-        &self,
-        authz: &Authz<impl AtLeast<Write>, JobId>,
-    ) -> Result<(), JobError> {
+    fn job_stop_request(&self, authz: &Authz<impl AtLeast<Write>, JobId>) -> Result<(), JobError> {
         let request = JobRequest::Stop(*authz.target());
         self.send(Request::job(authz.actor().clone(), request))
-            .await
     }
 
     // Certificate management.
@@ -398,7 +395,7 @@ impl JobManager {
     pub async fn session_stop(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
         self.currency_check(session_id)?;
         let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
-        self.session_request(&authz, SessionRequest::Stop).await
+        self.session_request(&authz, SessionRequest::Stop)
     }
 
     /// The authoritative skip is in the state machine, which ignores
@@ -416,7 +413,7 @@ impl JobManager {
         {
             return Err(JobError::NotNextJob(job_id));
         }
-        self.skip_request(&authz, job_id).await
+        self.skip_request(&authz, job_id)
     }
 
     /// A request naming a session other than the current one would be
@@ -442,7 +439,6 @@ impl JobManager {
         self.session_request(&authz, |session_id| {
             SessionRequest::Allow(session_id, key_id, access)
         })
-        .await
     }
 
     pub async fn session_deny(
@@ -455,7 +451,6 @@ impl JobManager {
         self.session_request(&authz, |session_id| {
             SessionRequest::Deny(session_id, key_id)
         })
-        .await
     }
 
     // Job management.
@@ -504,8 +499,7 @@ impl JobManager {
         let rank = session
             .preimage()
             .map(|preimage| (preimage.seq, session_id));
-        self.job_start_request(&authz, job, params, sleds.clone(), session.into_preimage())
-            .await?;
+        self.job_start_request(&authz, job, params, sleds.clone(), session.into_preimage())?;
         if let Some(rank) = rank {
             self.wait_for(|state| {
                 state.history().session_access(&session_id).is_some() || state.rank() > Some(rank)
@@ -564,7 +558,7 @@ impl JobManager {
         JobStopParams { wait, .. }: JobStopParams,
     ) -> Result<(), JobError> {
         let authz = Authz::write_job(&self.state.borrow(), authn, job_id)?;
-        self.job_stop_request(&authz).await?;
+        self.job_stop_request(&authz)?;
         let sleds = self
             .state
             .borrow()

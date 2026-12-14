@@ -103,6 +103,8 @@ pub enum JobError {
     Timeout,
     #[error("Too many simultaneous output requests ({0})")]
     TooManyOutputRequests(usize),
+    #[error("Too many requests are pending, try again")]
+    TooManyRequests,
     #[error("Which sled is in cubby {0} has not yet been reported")]
     UnknownCubby(u8),
     #[error("Unable to wait for job end")]
@@ -189,6 +191,7 @@ impl From<JobError> for HttpError {
                 ClientErrorStatusCode::TOO_MANY_REQUESTS,
                 error.to_string(),
             ),
+            TooManyRequests => HttpError::for_unavail(None, message),
             NoWriteAccess | NotSessionOwner => {
                 HttpError::for_client_error(None, ClientErrorStatusCode::FORBIDDEN, message)
             }
