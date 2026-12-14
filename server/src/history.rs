@@ -325,20 +325,27 @@ impl JobHistory {
     /// it may be the *start* event of a job that's still running,
     /// whose terminal event (and thus later `causal_jobs` entry)
     /// hasn't happened yet. We only ever evict full job entries,
-    /// and only for jobs that aren't currently running anywhere
-    /// or queued locally.
+    /// and only for jobs that aren't currently running anywhere,
+    /// queued locally, or awaiting their first status.
     fn gc(&mut self, queued: Option<&QueuedJobs>) {
         // Do nothing if we've still got room.
         if self.jobs.len() <= MAX_HISTORY {
             return;
         }
 
-        // Collect jobs ineligible for eviction.
+        // Queued jobs, running jobs, and jobs in the current session
+        // still awaiting status will not be collected.
         let mut ineligible = BTreeSet::new();
         if let Some(queued) = queued {
             ineligible.extend(queued.iter().map(|queued| *queued.job.job_id()));
         }
         ineligible.extend(self.running.keys().map(|(id, _)| *id));
+        ineligible.extend(
+            self.jobs
+                .iter()
+                .filter(|job| !job.has_status() && job.session_id() == self.latest_session)
+                .map(|job| *job.job_id()),
+        );
 
         // Cache causal jobs.
         let causal = self
@@ -380,9 +387,8 @@ impl JobHistory {
             .iter()
             .filter_map(JobEntry::session_id)
             .collect::<BTreeSet<_>>();
-        let latest = self.latest_session;
         self.session_access
-            .retain(|id, _| referenced.contains(id) || Some(*id) == latest);
+            .retain(|id, _| referenced.contains(id) || Some(*id) == self.latest_session);
     }
 
     /// Iterate over each job's ID, request, and status map, acausal
@@ -558,6 +564,29 @@ mod tests {
         let job = JobId::random();
         history.set_job_request(&request(job, SessionId::random()).await, None);
         assert!(history.get_job_request(&job).is_some());
+    }
+
+    #[tokio::test]
+    async fn eviction_spares_jobs_awaiting_status() {
+        let mut history = JobHistory::default();
+        let sled = baseboard(1);
+        let fill = |history: &mut JobHistory| {
+            for _ in 0..=MAX_HISTORY {
+                let job = JobId::random();
+                history.set_job_status(&job, &sled, error(job), None, None);
+            }
+        };
+
+        let session = SessionId::random();
+        let job = JobId::random();
+        history.start_session(session, &KeyId::random());
+        history.set_job_request(&request(job, session).await, None);
+        fill(&mut history);
+        assert!(history.get_job_request(&job).is_some());
+
+        history.start_session(SessionId::random(), &KeyId::random());
+        fill(&mut history);
+        assert!(history.get_job_request(&job).is_none());
     }
 
     #[tokio::test]
