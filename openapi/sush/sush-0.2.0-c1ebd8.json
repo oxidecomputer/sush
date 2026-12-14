@@ -51,7 +51,8 @@
     },
     "/iam": {
       "get": {
-        "summary": "Return the caller's identity.",
+        "summary": "List cached identities.",
+        "description": "May include duplicate identities with different nonces.",
         "operationId": "identities",
         "parameters": [
           {
@@ -559,8 +560,8 @@
     },
     "/server-nonce": {
       "get": {
-        "summary": "Get this server's nonce for the session ceremony.",
-        "description": "The client mixes its own nonce with this one to form the sush nonce it submits to the signer. Each identity gets its own nonce, which stays the same until the next session starts.",
+        "summary": "Get a fresh server nonce for the session ceremony.",
+        "description": "The client mixes its own nonce with this one to form the sush nonce it submits to the signer. Fetching replaces the previous server nonce, so only the latest ceremony can complete.",
         "operationId": "server_nonce",
         "parameters": [
           {
@@ -628,8 +629,8 @@
     },
     "/sessions/{session_id}/allow/{key_id}": {
       "post": {
-        "summary": "Grant an identity access to a session.",
-        "description": "Only the identity that started the session may grant access.",
+        "summary": "Grant a key attach access to this session's interactive jobs.",
+        "description": "Only the key that started the session may grant access.",
         "operationId": "session_allow_attach",
         "parameters": [
           {
@@ -680,8 +681,8 @@
     },
     "/sessions/{session_id}/deny/{key_id}": {
       "post": {
-        "summary": "Withdraw access to a session.",
-        "description": "Only the identity that started the session may withdraw access. Already attached connections are not affected.",
+        "summary": "Withdraw a key's attach access.",
+        "description": "Only the key that started the session may withdraw access. Already-attached connections keep the access they attached with.",
         "operationId": "session_deny_attach",
         "parameters": [
           {
