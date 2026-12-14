@@ -31,7 +31,7 @@ use sush_common::keys::{KeyError, KeyId};
 use sush_common::targets::Cubbies;
 use sush_common::version::VersionInfo;
 
-use crate::authz::Authz;
+use crate::authz::{AtLeast, Authz, Write};
 use crate::certs::Certificates;
 use crate::error::JobError;
 use crate::executor::{Executor, PathIsolation};
@@ -615,19 +615,20 @@ impl State {
                     _ => None,
                 } && session.session_id() == *session_id
                 {
-                    let authz = Authz::write(&self.history, actor, *session_id);
-                    if authz.is_err() {
+                    let Ok(authz) = Authz::write(&self.history, actor, *session_id) else {
                         warn!(
                             log, "ignoring job skip without write access";
                             "job_id" => %job_id, "actor" => %actor,
                         );
-                    } else if session.skip_job(*job_id) {
+                        return outputs;
+                    };
+                    if session.skip_job(*job_id) {
                         info!(
                             log, "job skipped";
                             "job_id" => %job_id, "actor" => %actor,
                         );
-                        self.history.set_skipped(job_id, *session_id);
-                        self.cancel_job(now, job_id, actor, replayed);
+                        self.history.set_skipped(&authz, job_id);
+                        self.cancel_job(now, &authz, job_id, replayed);
                         outputs.extend(self.release_ready_jobs(log, now, network));
                     } else {
                         info!(
@@ -759,7 +760,7 @@ impl State {
                     .session()
                     .is_some_and(|s| s.session_id() == session_id)
                 {
-                    let Ok(_authz) = Authz::write(&self.history, actor, session_id) else {
+                    let Ok(authz) = Authz::write(&self.history, actor, session_id) else {
                         warn!(
                             log, "ignoring job start without write access";
                             "job_id" => %signed.job_id(),
@@ -769,22 +770,22 @@ impl State {
                         return outputs;
                     };
                     self.history
-                        .set_job_request(&job, self.session.queued_jobs());
+                        .set_job_request(&authz, &job, self.session.queued_jobs());
                     let queued = QueuedJob {
                         job,
                         params: params.clone(),
                         sleds: sleds.clone(),
                         replayed: !live,
                     };
-                    self.enqueue_job(log, now, queued, actor);
+                    self.enqueue_job(log, now, &authz, queued);
                     outputs.extend(self.release_ready_jobs(log, now, network));
                 } else {
                     // Only extend history if we have write access. But we emit
                     // a `Skipped` event regardless, so as not to keep a client
                     // waiting until timeout.
-                    if let Ok(_authz) = Authz::write(&self.history, actor, session_id) {
+                    if let Ok(authz) = Authz::write(&self.history, actor, session_id) {
                         self.history
-                            .set_job_request(&job, self.session.queued_jobs());
+                            .set_job_request(&authz, &job, self.session.queued_jobs());
                     }
 
                     let job_id = *signed.job_id();
@@ -806,8 +807,8 @@ impl State {
                 }
             }
             JobRequest::Stop(job_id) => {
-                match Authz::write_job(self, actor, job_id) {
-                    Ok(_authz) => (),
+                let authz = match Authz::write_job(self, actor, job_id) {
+                    Ok(authz) => authz,
                     Err(JobError::JobNotFound(_)) => {
                         info!(log, "ignoring stop for an unknown job"; "job_id" => %job_id);
                         return outputs;
@@ -819,10 +820,10 @@ impl State {
                         );
                         return outputs;
                     }
-                }
+                };
                 outputs.push(Output::Stop(*job_id));
                 let replayed = !self.is_live(incoming_version);
-                self.cancel_job(now, job_id, actor, replayed);
+                self.cancel_job(now, &authz, job_id, replayed);
             }
         }
         outputs
@@ -989,7 +990,13 @@ impl State {
         outputs
     }
 
-    fn enqueue_job(&mut self, log: &Logger, now: DateTime<Utc>, queued: QueuedJob, actor: &KeyId) {
+    fn enqueue_job(
+        &mut self,
+        log: &Logger,
+        now: DateTime<Utc>,
+        authz: &Authz<impl AtLeast<Write>, SessionId>,
+        queued: QueuedJob,
+    ) {
         let SessionState::Active { queued_jobs, .. } = &mut self.session else {
             return;
         };
@@ -1024,7 +1031,7 @@ impl State {
                     JobStatus::Queued {
                         job_id,
                         time_queued: now,
-                        actor: actor.clone(),
+                        actor: authz.actor().clone(),
                     },
                     None,
                     Some(queued_jobs),
@@ -1033,7 +1040,14 @@ impl State {
         }
     }
 
-    fn cancel_job(&mut self, now: DateTime<Utc>, job_id: &JobId, actor: &KeyId, replayed: bool) {
+    /// Cancel an authorized job.
+    fn cancel_job<T>(
+        &mut self,
+        now: DateTime<Utc>,
+        authz: &Authz<impl AtLeast<Write>, T>,
+        job_id: &JobId,
+        replayed: bool,
+    ) {
         let SessionState::Active { queued_jobs, .. } = &mut self.session else {
             return;
         };
@@ -1050,7 +1064,7 @@ impl State {
                     None | Some(JobStatus::Queued { .. }) => Some(JobStatus::Cancelled {
                         job_id: *job_id,
                         time_cancelled: now,
-                        actor: actor.clone(),
+                        actor: authz.actor().clone(),
                     }),
                     _ => None,
                 },

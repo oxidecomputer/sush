@@ -17,7 +17,7 @@ use sled_hardware_types::BaseboardId;
 use sush_common::jobs::{Access, JobId, JobStatus, JobStatusMap, SessionId, VerifiedJob};
 use sush_common::keys::KeyId;
 
-use crate::authz::{Authz, Owner};
+use crate::authz::{AtLeast, Authz, Owner, Write};
 use crate::state::QueuedJobs;
 
 /// Maximum number of historical job statuses to retain before evicting them.
@@ -185,8 +185,19 @@ impl JobHistory {
         self.jobs.get(job_id).and_then(JobEntry::request)
     }
 
-    /// Record a job request.
-    pub fn set_job_request(&mut self, request: &VerifiedJob, queued: Option<&QueuedJobs>) {
+    /// Record a job request in the authorized session.
+    pub fn set_job_request(
+        &mut self,
+        authz: &Authz<impl AtLeast<Write>, SessionId>,
+        request: &VerifiedJob,
+        queued: Option<&QueuedJobs>,
+    ) {
+        debug_assert_eq!(
+            *authz.target(),
+            request.payload().session_id(),
+            "invalid authorization"
+        );
+
         // Garbage collect first, so the request can't be evicted
         // before its job is queued.
         self.gc(queued);
@@ -205,7 +216,9 @@ impl JobHistory {
         }
     }
 
-    pub fn set_skipped(&mut self, job_id: &JobId, session_id: SessionId) {
+    /// Record a job skip in the authorized session.
+    pub fn set_skipped(&mut self, authz: &Authz<impl AtLeast<Write>, SessionId>, job_id: &JobId) {
+        let session_id = *authz.target();
         match self.jobs.entry(job_id) {
             Entry::Vacant(entry) => {
                 entry.insert(JobEntry::skipped(*job_id, session_id, JobStatusMap::new()));
@@ -471,6 +484,13 @@ mod tests {
         }
     }
 
+    /// Start a test session and return a write token for it.
+    fn writer(history: &mut JobHistory, session: SessionId) -> Authz<Write, SessionId> {
+        let owner = KeyId::random();
+        history.start_session(session, &owner);
+        Authz::write(history, &owner, session).unwrap()
+    }
+
     #[test]
     fn running_index_follows_status() {
         let mut history = JobHistory::default();
@@ -516,7 +536,9 @@ mod tests {
         let job = JobId::random();
         history.set_job_status(&job, &baseboard(1), started(job), None, None);
         assert!(history.get_job_request(&job).is_none());
-        history.set_job_request(&request(job, SessionId::random()).await, None);
+        let session = SessionId::random();
+        let authz = writer(&mut history, session);
+        history.set_job_request(&authz, &request(job, session).await, None);
         assert!(history.get_job_request(&job).is_some());
     }
 
@@ -524,7 +546,9 @@ mod tests {
     async fn request_alone_is_not_history() {
         let mut history = JobHistory::default();
         let job = JobId::random();
-        history.set_job_request(&request(job, SessionId::random()).await, None);
+        let session = SessionId::random();
+        let authz = writer(&mut history, session);
+        history.set_job_request(&authz, &request(job, session).await, None);
         assert!(!history.contains(&job));
         assert_eq!(history.iter().count(), 0);
     }
@@ -534,11 +558,13 @@ mod tests {
         let mut history = JobHistory::default();
         let session = SessionId::random();
         let job = JobId::random();
+        let authz = writer(&mut history, session);
         history.set_job_status(&job, &baseboard(1), skipped(job), None, None);
-        history.set_skipped(&job, session);
+        history.set_skipped(&authz, &job);
         assert_eq!(history.job_session(&job), Some(session));
-        history.set_job_request(&request(job, session).await, None);
-        history.set_skipped(&job, SessionId::random());
+        history.set_job_request(&authz, &request(job, session).await, None);
+        let other = writer(&mut history, SessionId::random());
+        history.set_skipped(&other, &job);
         assert!(history.get_job_request(&job).is_some());
         assert_eq!(history.job_session(&job), Some(session));
         assert!(history.contains(&job));
@@ -553,7 +579,9 @@ mod tests {
             history.set_job_status(&job, &sled, error(job), None, None);
         }
         let job = JobId::random();
-        history.set_job_request(&request(job, SessionId::random()).await, None);
+        let session = SessionId::random();
+        let authz = writer(&mut history, session);
+        history.set_job_request(&authz, &request(job, session).await, None);
         assert!(history.get_job_request(&job).is_some());
     }
 
@@ -565,9 +593,9 @@ mod tests {
         let grantee = KeyId::random();
         let stranger = KeyId::random();
         let job = JobId::random();
-        history.set_job_request(&request(job, session).await, None);
-        assert_eq!(history.job_access(&job, &owner), None);
         history.start_session(session, &owner);
+        let authz = Authz::write(&history, &owner, session).unwrap();
+        history.set_job_request(&authz, &request(job, session).await, None);
         assert!(Authz::owner(&history, &stranger, session).is_err());
         let authz = Authz::owner(&history, &owner, session).unwrap();
         history.allow(&authz, &grantee, Access::ReadOnly);
@@ -586,7 +614,8 @@ mod tests {
         let owner = KeyId::random();
         let job = JobId::random();
         history.start_session(session, &owner);
-        history.set_skipped(&job, session);
+        let authz = Authz::write(&history, &owner, session).unwrap();
+        history.set_skipped(&authz, &job);
         assert_eq!(history.job_access(&job, &owner), Some(Access::ReadWrite));
     }
 
@@ -609,8 +638,8 @@ mod tests {
         let sled = baseboard(1);
         let old_session = SessionId::random();
         let old_job = JobId::random();
-        history.start_session(old_session, &KeyId::random());
-        history.set_skipped(&old_job, old_session);
+        let authz = writer(&mut history, old_session);
+        history.set_skipped(&authz, &old_job);
         history.set_job_status(&old_job, &sled, error(old_job), None, None);
         let latest_session = SessionId::random();
         history.start_session(latest_session, &KeyId::random());
