@@ -2,13 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Types defined by API version `1.0.0` and later superseded.
+//! Types defined by API version `1.0.0`, and later superseded.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sush_common::jobs::{JobLimits, SessionClientNonce, SessionSeq, SessionSignerNonce};
 
-use crate::{JobWait, deserialize_job_limits};
+use crate::JobWait;
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct SessionStartBody {
@@ -21,7 +21,7 @@ pub struct SessionStartBody {
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(default)]
 pub struct JobStartParams {
-    #[serde(flatten, deserialize_with = "deserialize_job_limits")]
+    #[serde(flatten, deserialize_with = "JobLimits::deserialize_lenient")]
     pub limits: JobLimits,
 
     /// Terminal type for interactive jobs.
@@ -41,7 +41,7 @@ pub struct JobStartParams {
     pub wait: JobWait,
 }
 
-impl From<JobStartParams> for crate::JobStartParams {
+impl From<JobStartParams> for crate::JobStartQuery {
     fn from(params: JobStartParams) -> Self {
         let JobStartParams {
             limits,

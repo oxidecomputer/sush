@@ -23,7 +23,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use x509_cert::time::Validity;
 
-use sush_api::{JobStartParams, JobStopParams, JobWait, SessionDetails};
+use sush_api::{JobStopParams, JobWait, SessionDetails};
 use sush_common::jobs::{
     Access, JobId, JobLimits, JobMode, JobOutputState, JobOutputStream::*, JobStartRequest,
     JobStatus, ProcessError, Session, SessionId, SessionPreimage, SessionSeq, SessionSignerNonce,
@@ -36,7 +36,7 @@ use sush_common::targets::{Cubbies, Target};
 use sush_server::gossip::ConnectedBaseboards;
 use sush_server::io::BATCH_OUTPUT_BUFFER_SIZE;
 use sush_server::locker::Locker;
-use sush_server::messages::v0::{Message, Request, SessionRequest};
+use sush_server::messages::latest::{JobStartParams, Message, Request, SessionRequest};
 use sush_server::output::{JobOutputDir, OutputDirs};
 use sush_server::{JobError, JobManager};
 
@@ -121,10 +121,8 @@ async fn jobs() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -140,10 +138,8 @@ async fn jobs() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         None,
     )
     .await
@@ -161,10 +157,8 @@ async fn jobs() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         None,
     )
     .await
@@ -204,10 +198,8 @@ async fn jobs() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         None,
     )
     .await
@@ -250,10 +242,8 @@ async fn jobs() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         None,
     )
     .await
@@ -291,10 +281,8 @@ async fn job_records_keep_requests() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -332,10 +320,8 @@ async fn grants_outlive_sessions() {
     mgr.job_start(
         &owner,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -433,6 +419,7 @@ async fn stranger_danger() {
                 key,
                 next.clone().into_signed(),
                 JobStartParams::default(),
+                JobWait::None,
                 None
             )
             .await,
@@ -487,10 +474,8 @@ async fn job_contract() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -532,10 +517,8 @@ async fn job_stop_reaches_contract() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -600,10 +583,8 @@ async fn job_limits_and_environment() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -662,10 +643,8 @@ async fn interactive_job_session() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -699,6 +678,7 @@ async fn job_session_enforced() {
             &authn,
             job.clone().into_signed(),
             JobStartParams::default(),
+            JobWait::None,
             None
         )
         .await,
@@ -720,8 +700,14 @@ async fn job_session_enforced() {
     )
     .await;
     assert!(matches!(
-        mgr.job_start(&authn, job.into_signed(), JobStartParams::default(), None)
-            .await,
+        mgr.job_start(
+            &authn,
+            job.into_signed(),
+            JobStartParams::default(),
+            JobWait::None,
+            None
+        )
+        .await,
         Err(JobError::SessionNotCurrent(id)) if id == ghost.session_id()
     ));
 }
@@ -752,16 +738,17 @@ async fn server_nonce_follows_key_and_session() {
         .into_signed()
     };
     let params = JobStartParams::default;
+    let wait = JobWait::None;
 
     let job = first_job(&mut root, ceremony.session_id).await;
     assert!(matches!(
-        mgr.job_start(&other, job, params(), Some(&ceremony.details)).await,
+        mgr.job_start(&other, job, params(), wait, Some(&ceremony.details)).await,
         Err(JobError::StaleNonce(id)) if id == ceremony.session_id
     ));
     let bogus = SessionId::random();
     let job = first_job(&mut root, bogus).await;
     assert!(matches!(
-        mgr.job_start(&authn, job, params(), Some(&ceremony.details)).await,
+        mgr.job_start(&authn, job, params(), wait, Some(&ceremony.details)).await,
         Err(JobError::StaleNonce(id)) if id == bogus
     ));
 
@@ -805,7 +792,7 @@ async fn server_nonce_follows_key_and_session() {
     assert_ne!(mgr.server_nonce(&authn), before);
     let job = first_job(&mut root, ceremony.session_id).await;
     assert!(matches!(
-        mgr.job_start(&authn, job, params(), Some(&ceremony.details)).await,
+        mgr.job_start(&authn, job, params(), wait, Some(&ceremony.details)).await,
         Err(JobError::StaleNonce(id)) if id == ceremony.session_id
     ));
 }
@@ -944,10 +931,8 @@ async fn job_stop() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         None,
     )
     .await
@@ -1010,6 +995,7 @@ async fn queue_job_behind_hole(
         authn,
         job.clone().into_signed(),
         JobStartParams::default(),
+        JobWait::None,
         None,
     )
     .await
@@ -1041,10 +1027,8 @@ async fn cancel_queued_job() {
     mgr.job_start(
         &authn,
         job_a.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -1149,10 +1133,8 @@ async fn session_stop_ends_jobs() {
     mgr.job_start(
         &authn,
         job_a.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -1193,10 +1175,8 @@ async fn superseding_session_ends_jobs() {
     mgr.job_start(
         &authn,
         running.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         None,
     )
     .await
@@ -1255,10 +1235,8 @@ async fn job_output_perms() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -1319,18 +1297,14 @@ async fn cubby_targets() {
     let job = root
         .sign_job_request_for(job_id, session_id, "true", false, target)
         .await;
-    let wait = JobStartParams {
-        wait: JobWait::Stop,
-        ..Default::default()
-    };
-
     // With the map empty, no known sled occupies the cubby, so the
     // job is refused.
     assert!(matches!(
         mgr.job_start(
             &authn,
             job.clone().into_signed(),
-            wait.clone(),
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details)
         )
         .await,
@@ -1347,7 +1321,8 @@ async fn cubby_targets() {
             .job_start(
                 &authn,
                 job.clone().into_signed(),
-                wait.clone(),
+                JobStartParams::default(),
+                JobWait::Stop,
                 Some(&details),
             )
             .await
@@ -1405,10 +1380,8 @@ async fn root_certs_from_files() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -1490,10 +1463,8 @@ async fn job_output_dir_moves() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -1528,10 +1499,8 @@ async fn job_output_dir_moves() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         None,
     )
     .await
@@ -1592,10 +1561,8 @@ async fn network_swap() {
         mgr.job_start(
             authn,
             job.into_signed(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await
@@ -1615,10 +1582,8 @@ async fn network_swap() {
     mgr.job_start(
         &authn,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         None,
     )
     .await
@@ -1669,11 +1634,8 @@ async fn shutdown() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            limits: JobLimits::default(),
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -1746,10 +1708,8 @@ async fn attribution() {
     mgr.job_start(
         &authn,
         job_a.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -1769,6 +1729,7 @@ async fn attribution() {
         &authn,
         job_b.clone().into_signed(),
         JobStartParams::default(),
+        JobWait::None,
         None,
     )
     .await
@@ -1845,9 +1806,8 @@ async fn job_targets() {
             .job_start(
                 &authn,
                 job.clone().into_signed(),
-                JobStartParams {
-                    ..Default::default()
-                },
+                JobStartParams::default(),
+                JobWait::None,
                 Some(&details),
             )
             .await?;
@@ -1910,10 +1870,8 @@ async fn attach_grants() {
     mgr.job_start(
         &owner,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Start,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Start,
         Some(&details),
     )
     .await
@@ -2169,10 +2127,8 @@ async fn skip_racing_start_converges() {
     mgr.job_start(
         &owner,
         job.into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2235,9 +2191,9 @@ async fn too_much_cpu() {
                 max_fsize: 100,
                 ..Default::default()
             },
-            wait: JobWait::Stop,
             ..Default::default()
         },
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2280,9 +2236,9 @@ async fn too_much_output() {
                 max_fsize,
                 ..Default::default()
             },
-            wait: JobWait::Stop,
             ..Default::default()
         },
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2322,9 +2278,9 @@ async fn too_much_output() {
                 max_fsize,
                 ..Default::default()
             },
-            wait: JobWait::Stop,
             ..Default::default()
         },
+        JobWait::Stop,
         None,
     )
     .await
@@ -2374,10 +2330,8 @@ async fn output_ranges() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2599,10 +2553,8 @@ async fn job_signal_dispositions() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2640,9 +2592,8 @@ async fn interactive_target_required() {
         mgr.job_start(
             &authn,
             job.into_signed(),
-            JobStartParams {
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::None,
             Some(&details)
         )
         .await,
@@ -2671,10 +2622,8 @@ async fn job_json() {
     mgr.job_start(
         &authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await
@@ -2712,10 +2661,8 @@ async fn streaming_validation() {
         mgr.job_start(
             &authn,
             job.into_signed(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await

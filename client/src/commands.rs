@@ -1581,17 +1581,23 @@ async fn job_start(
         max_mem,
         max_fsize,
     } = limits.as_limits();
+
+    // Route the first job of a session to the sled that started it.
     let details = ctx
         .session_job()
         .into_details()
         .filter(|_| ctx.session_id() == Some(job.payload().session_id()));
+    let via = match &details {
+        Some(details) => &details.baseboard,
+        None => &target,
+    };
+
     let mut start_ctx = ctx.clone();
     let start = async {
         let response = with_login(&mut start_ctx, client, async || {
             let mut start = client
                 .job_start()
-                .job_id(job.job_id())
-                .target(target.to_string())
+                .via(via.to_string())
                 .max_cpu(max_cpu)
                 .max_mem(max_mem)
                 .max_fsize(max_fsize)
@@ -1600,9 +1606,6 @@ async fn job_start(
                     job: job.clone(),
                     session: details.clone(),
                 });
-            if let Some(details) = &details {
-                start = start.via(details.baseboard.to_string());
-            }
             if let Some(term) = term.as_ref() {
                 start = start.term(term);
             }

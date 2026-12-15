@@ -25,7 +25,6 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use sush_api::JobStartParams;
 use sush_common::interactive::WindowSize;
 use sush_common::jobs::{
     JobId, JobMode, JobOutputStream, JobStartRequest, ProcessError, VerifiedJob,
@@ -36,7 +35,7 @@ use crate::contract::spawn_in_contract;
 use crate::io::JobIo;
 use crate::job::{Job, SocketSender};
 use crate::locker::boundary::{Boundary, BoundaryStore};
-use crate::messages::v0::{Event, JobEvent};
+use crate::messages::latest::{Event, JobEvent, JobStartParams};
 use crate::output::JobOutputDir;
 use crate::spawn::{JobChild, PosixSpawn, SpawnStdio};
 
@@ -272,8 +271,6 @@ async fn job_spawn(launch: Launch) {
         term,
         rows,
         cols,
-        wait: _,
-        via: _,
     } = params;
     let mut limits = match requested.clone().clamp() {
         Ok(limits) => limits,

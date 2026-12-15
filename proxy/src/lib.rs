@@ -597,8 +597,8 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response<Pr
 mod test {
     use std::collections::BTreeSet;
 
-    use sush_api::latest_version;
     use sush_api::sush_api_mod::stub_api_description;
+    use sush_api::{latest_version, supported_versions};
     use sush_common::OPENAPI_TITLE;
 
     use super::*;
@@ -630,25 +630,28 @@ mod test {
     }
 
     /// `path_target` should find the target in all the API routes
-    /// with a `{target}` segment.
+    /// with a `{target}` segment, in every supported version.
     #[test]
     fn path_targets() {
         let api = stub_api_description().unwrap();
-        let openapi = api.openapi(OPENAPI_TITLE, latest_version()).json().unwrap();
         const TARGET: &str = "14";
         const TARGET_PLACEHOLDER: &str = "{target}";
-        for template in openapi["paths"].as_object().unwrap().keys() {
-            let path = template
-                .split('/')
-                .map(|segment| match segment {
-                    TARGET_PLACEHOLDER => TARGET,
-                    segment if segment.starts_with('{') && segment.ends_with('}') => "x",
-                    segment => segment,
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            let expected = template.contains(TARGET_PLACEHOLDER).then_some(TARGET);
-            assert_eq!(path_target(&path), expected, "route {}", template);
+        for version in supported_versions().iter() {
+            let version = version.semver();
+            let openapi = api.openapi(OPENAPI_TITLE, version.clone()).json().unwrap();
+            for template in openapi["paths"].as_object().unwrap().keys() {
+                let path = template
+                    .split('/')
+                    .map(|segment| match segment {
+                        TARGET_PLACEHOLDER => TARGET,
+                        segment if segment.starts_with('{') && segment.ends_with('}') => "x",
+                        segment => segment,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let expected = template.contains(TARGET_PLACEHOLDER).then_some(TARGET);
+                assert_eq!(path_target(&path), expected, "{version} route {template}");
+            }
         }
     }
 

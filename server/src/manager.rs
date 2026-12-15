@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use x509_cert::Certificate;
 use x509_cert::der::DecodePem as _;
 
-use sush_api::{JobStartParams, JobStopParams, JobWait, SessionDetails};
+use sush_api::{JobStopParams, JobWait, SessionDetails};
 use sush_common::authn::Nonce;
 use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobRecord, JobStatusMap, Session, SessionId, SessionPreimage,
@@ -41,7 +41,7 @@ use crate::gossip::ConnectedBaseboards;
 use crate::job::SocketSender;
 use crate::locker::Locker;
 use crate::locker::boundary::BoundaryStore;
-use crate::messages::v0::{JobRequest, Request, SessionRequest};
+use crate::messages::latest::{JobRequest, JobStartParams, Request, SessionRequest};
 use crate::output::{JobOutputDir, JobOutputFileStream};
 use crate::state::{GossipNetwork, State, StateManager};
 
@@ -456,13 +456,14 @@ impl JobManager {
     // Job management.
 
     /// Start `job` on the sleds its target names that this sled can
-    /// reach, wait until the job's status matches `params.wait` on all
-    /// of them, and return them.
+    /// reach, wait until the job's status matches `wait` on all of
+    /// them, and return them.
     pub async fn job_start(
         &self,
         authn: &KeyId,
         job: SignedJob,
         params: JobStartParams,
+        wait: JobWait,
         details: Option<&SessionDetails>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
         // Check the job signature.
@@ -491,11 +492,6 @@ impl JobManager {
         let (authz, sleds) = self.preflight(authn, &session, payload.target())?;
 
         // Submit the job for execution.
-        let wait = params.wait.to_owned();
-        let params = JobStartParams {
-            via: None,
-            ..params
-        };
         let rank = session
             .preimage()
             .map(|preimage| (preimage.seq, session_id));

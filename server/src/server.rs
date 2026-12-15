@@ -23,12 +23,12 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use sush_api::{
     AccessParam, Authorization, AuthorizedRangeRequest, JobHistoryParams, JobIdParam,
-    JobOutputParams, JobStartBody, JobStartParams, JobStarted, JobStopParams, JobTargetParams,
+    JobOutputParams, JobStartBody, JobStartQuery, JobStarted, JobStopParams, JobTargetParams,
     KeyIdParam, RoutingParam, SessionAndJobIds, SessionAndKeyIds, SessionDetails,
     SessionDetailsQuery, SessionIdParam, SessionTargetParams, SushApi, v1,
 };
 use sush_common::authn::{Authn, Identity};
-use sush_common::jobs::{JobRecord, SessionServerNonce, SessionView, SignedJob};
+use sush_common::jobs::{JobRecord, SessionServerNonce, SessionView};
 use sush_common::keys::{KeyId, pem_cert_chain};
 use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::{SledVersion, Target};
@@ -36,6 +36,7 @@ use sush_common::version::VersionInfo;
 
 use crate::error::JobError;
 use crate::manager::JobManager;
+use crate::messages::latest::JobStartParams;
 
 /// Cap on WebSocket messages.
 const MAX_WS_MESSAGE_SIZE: usize = 0x10_0000;
@@ -65,28 +66,6 @@ fn preflight(
     })?;
     mgr.job_preflight(&authn, session_id, &target, details.as_ref())?;
     Ok(HttpResponseUpdatedNoContent())
-}
-
-async fn start(
-    mgr: &JobManager,
-    headers: Header<Authorization>,
-    path: PathParams<JobTargetParams>,
-    params: JobStartParams,
-    job: SignedJob,
-    details: Option<SessionDetails>,
-) -> Result<HttpResponseOk<JobStarted>, HttpError> {
-    let Authorization { authorization } = headers.into_inner();
-    let authn = requester(authorization)?;
-    let JobTargetParams { job_id, target: _ } = path.into_inner();
-    if *job.job_id() != job_id {
-        return Err(HttpError::for_client_error(
-            None,
-            ClientErrorStatusCode::BAD_REQUEST,
-            String::from("Path parameter job ID does not match body"),
-        ));
-    }
-    let sleds = mgr.job_start(&authn, job, params, details.as_ref()).await?;
-    Ok(HttpResponseOk(JobStarted { sleds }))
 }
 
 impl SushApi for ApiServer {
@@ -243,38 +222,31 @@ impl SushApi for ApiServer {
     async fn job_start(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
-        path: PathParams<JobTargetParams>,
-        query: QueryParams<JobStartParams>,
+        query: QueryParams<JobStartQuery>,
         body: TypedBody<JobStartBody>,
     ) -> Result<HttpResponseOk<JobStarted>, HttpError> {
+        let Authorization { authorization } = headers.into_inner();
+        let authn = requester(authorization)?;
+        let JobStartQuery {
+            limits,
+            term,
+            rows,
+            cols,
+            wait,
+            via: _, // only used by the proxy for routing
+        } = query.into_inner();
+        let params = JobStartParams {
+            limits,
+            term,
+            rows,
+            cols,
+        };
         let JobStartBody { job, session } = body.into_inner();
-        start(
-            ctx.context(),
-            headers,
-            path,
-            query.into_inner(),
-            job,
-            session,
-        )
-        .await
-    }
-
-    async fn job_start_v1(
-        ctx: RequestContext<Self::Context>,
-        headers: Header<Authorization>,
-        path: PathParams<JobTargetParams>,
-        query: QueryParams<v1::JobStartParams>,
-        body: TypedBody<SignedJob>,
-    ) -> Result<HttpResponseOk<JobStarted>, HttpError> {
-        start(
-            ctx.context(),
-            headers,
-            path,
-            query.into_inner().into(),
-            body.into_inner(),
-            None,
-        )
-        .await
+        let sleds = ctx
+            .context()
+            .job_start(&authn, job, params, wait, session.as_ref())
+            .await?;
+        Ok(HttpResponseOk(JobStarted { sleds }))
     }
 
     async fn job_stop(
