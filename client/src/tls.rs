@@ -22,7 +22,9 @@ use rustls::version::TLS13;
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use slog::{Discard, Logger, o};
 use sprockets_tls::keys::RotCertVerifier;
-use sush_common::keys::{VOUCHER_OID, voucher_digest};
+use sush_common::keys::{
+    CertificateUsage, VOUCHER_OID, certificate_usages_from_cert, voucher_digest,
+};
 use thiserror::Error;
 use x509_cert::Certificate;
 use x509_cert::der::{Decode as _, DecodePem as _};
@@ -216,24 +218,23 @@ fn verify_vouched_cert(
     let cert = Certificate::from_der(cert).map_err(|_| bad_encoding())?;
     let platform = Certificate::from_der(platform).map_err(|_| bad_encoding())?;
     verify_vouching_cert(&platform)?;
-    let mut voucher = None;
-    for extension in cert
+
+    let usages = certificate_usages_from_cert(&cert).map_err(|_| bad_signature())?;
+    if !usages.contains(&CertificateUsage::SushVoucher) {
+        return Err(bad_signature());
+    }
+
+    let voucher = cert
         .tbs_certificate
         .extensions
-        .as_deref()
-        .unwrap_or_default()
-    {
-        if extension.extn_id == VOUCHER_OID {
-            voucher = Some(extension.extn_value.as_bytes());
-        } else if extension.critical {
-            return Err(rustls::Error::InvalidCertificate(
-                CertificateError::InvalidPurpose,
-            ));
-        }
-    }
+        .iter()
+        .flatten()
+        .find(|ext| ext.extn_id == VOUCHER_OID)
+        .map(|ext| ext.extn_value.as_bytes());
     let Some(voucher) = voucher else {
         return Err(bad_signature());
     };
+
     let digest = voucher_digest(&cert.tbs_certificate.subject_public_key_info)
         .map_err(|_| bad_encoding())?;
     let signature = Signature::from_slice(voucher).map_err(|_| bad_signature())?;

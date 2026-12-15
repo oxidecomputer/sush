@@ -37,7 +37,7 @@ use sush_common::jobs::{
     JobId, JobMode, JobStartRequest, Session, SessionClientNonce, SessionId, SessionPreimage,
     SessionSeq, SessionSignerNonce, SessionSushNonce, VerifiedJob,
 };
-use sush_common::keys::{EphemeralKey, KeyId, KeyType, Signer, pem_cert_chain};
+use sush_common::keys::{CertificateUsage, EphemeralKey, KeyId, KeyType, Signer, pem_cert_chain};
 use sush_common::ssh_keys::SshEphemeralSigner;
 use sush_common::targets::{Cubbies, Target};
 use sush_server::executor::PathIsolation;
@@ -163,6 +163,7 @@ pub fn ephemeral_test_root() -> EphemeralKey {
         KeyType::P384,
         ephemeral_test_subject(),
         Validity::from_now(Duration::from_secs(60)).unwrap(),
+        CertificateUsage::SushJob,
     )
     .unwrap()
 }

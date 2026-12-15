@@ -1284,13 +1284,19 @@ mod test {
 
     use x509_cert::time::Validity;
 
-    use sush_common::keys::{EphemeralKey, KeyType, pem_cert_chain};
+    use sush_common::keys::{CertificateUsage, EphemeralKey, KeyType, pem_cert_chain};
 
     use super::*;
 
     async fn chain(validity: Validity) -> (KeyId, String, Certificate) {
         let subject = |name: &str| format!("CN={name},O=Test,C=US").parse().unwrap();
-        let mut root = EphemeralKey::new_root(KeyType::P384, subject("root"), validity).unwrap();
+        let mut root = EphemeralKey::new_root(
+            KeyType::P384,
+            subject("root"),
+            validity,
+            CertificateUsage::CA,
+        )
+        .unwrap();
         let issuer = root.subject();
         let algorithm = root.signature_algorithm();
         let child = EphemeralKey::new_child(
@@ -1298,6 +1304,7 @@ mod test {
             subject("child"),
             issuer,
             validity,
+            CertificateUsage::SushJob,
             &mut root,
             algorithm,
         )

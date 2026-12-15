@@ -1610,7 +1610,7 @@ mod test {
         JobMode, JobOutputState, JobStartRequest, SessionPreimage, SessionSignerNonce,
         SessionSushNonce, SignedJob,
     };
-    use sush_common::keys::{EphemeralKey, KeyType, Signer as _};
+    use sush_common::keys::{CertificateUsage, EphemeralKey, KeyType, Signer as _};
     use sush_common::targets::Target;
 
     use super::*;
@@ -1636,6 +1636,7 @@ mod test {
             KeyType::P384,
             subject.parse().unwrap(),
             Validity::from_now(Duration::from_secs(60)).unwrap(),
+            CertificateUsage::SushJob,
         )
         .unwrap()
     }

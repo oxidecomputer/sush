@@ -29,7 +29,9 @@ use sush_common::jobs::{
     JobStatus, ProcessError, Session, SessionId, SessionPreimage, SessionSeq, SessionSignerNonce,
     SessionView, SignedJob, SkipReason,
 };
-use sush_common::keys::{EphemeralKey, KeyError, KeyId, KeyType, Signer as _, pem_cert_chain};
+use sush_common::keys::{
+    CertificateUsage, EphemeralKey, KeyError, KeyId, KeyType, Signer as _, pem_cert_chain,
+};
 use sush_common::targets::{Cubbies, Target};
 use sush_server::gossip::ConnectedBaseboards;
 use sush_server::io::BATCH_OUTPUT_BUFFER_SIZE;
@@ -1709,6 +1711,7 @@ async fn cert_chain() {
         KeyType::P384,
         ephemeral_test_subject(),
         Validity::from_now(Duration::from_secs(60)).unwrap(),
+        CertificateUsage::SushJob,
     )
     .unwrap();
     assert!(matches!(
