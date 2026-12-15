@@ -36,7 +36,9 @@ use sush_server::gossip::spawn_gossip;
 use sush_server::locker::Locker;
 use sush_server::locker::bookmark::BOOKMARK;
 use sush_server::manager::SessionJob;
-use sush_server::messages::v1::{Event, JobEvent, JobRequest, JobStartParams, Message, Request};
+use sush_server::messages::latest::{
+    Event, JobEvent, JobRequest, JobStartParams, Message, Request,
+};
 use sush_server::output::JobOutputDir;
 use sush_server::state::GossipNetwork;
 use sush_server::{JobError, JobManager, seed_gossip};

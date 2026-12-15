@@ -35,7 +35,7 @@ use crate::contract::spawn_in_contract;
 use crate::io::JobIo;
 use crate::job::{Job, SocketSender};
 use crate::locker::boundary::{Boundary, BoundaryStore};
-use crate::messages::v1::{Event, JobEvent, JobStartParams};
+use crate::messages::latest::{Event, JobEvent, JobStartParams};
 use crate::output::JobOutputDir;
 use crate::spawn::{JobChild, PosixSpawn, SpawnStdio};
 

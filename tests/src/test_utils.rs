@@ -43,7 +43,7 @@ use sush_common::targets::{Cubbies, Target};
 use sush_server::executor::PathIsolation;
 use sush_server::gossip::ConnectedBaseboards;
 use sush_server::locker::Locker;
-use sush_server::messages::v1::JobStartParams;
+use sush_server::messages::latest::JobStartParams;
 use sush_server::output::{JobOutputDir, JobOutputFileStream};
 use sush_server::state::{GossipNetwork, GossipSeed};
 use sush_server::{JobManager, seed_gossip};

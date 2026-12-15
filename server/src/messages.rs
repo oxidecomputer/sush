@@ -262,6 +262,8 @@ pub mod v0 {
     }
 }
 
+pub use v1 as latest;
+
 pub mod v1 {
     use super::*;
 

@@ -40,7 +40,7 @@ use crate::job::SocketSender;
 use crate::locker::Locker;
 use crate::locker::bookmark::SushBookmark;
 use crate::locker::boundary::{Boundary, BoundaryStore};
-use crate::messages::v1::{
+use crate::messages::latest::{
     Event, JobEvent, JobRequest, JobStartParams, Message, Request, SessionRequest,
 };
 use crate::messages::{VersionedMessage, VersionedMessage::*};

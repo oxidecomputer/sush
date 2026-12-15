@@ -36,7 +36,7 @@ use sush_common::targets::{Cubbies, Target};
 use sush_server::gossip::ConnectedBaseboards;
 use sush_server::io::BATCH_OUTPUT_BUFFER_SIZE;
 use sush_server::locker::Locker;
-use sush_server::messages::v1::{JobStartParams, Message, Request, SessionRequest};
+use sush_server::messages::latest::{JobStartParams, Message, Request, SessionRequest};
 use sush_server::output::{JobOutputDir, OutputDirs};
 use sush_server::{JobError, JobManager};
 

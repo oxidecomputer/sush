@@ -36,7 +36,7 @@ use sush_common::version::VersionInfo;
 
 use crate::error::JobError;
 use crate::manager::JobManager;
-use crate::messages::v1::JobStartParams;
+use crate::messages::latest::JobStartParams;
 
 /// Cap on WebSocket messages.
 const MAX_WS_MESSAGE_SIZE: usize = 0x10_0000;

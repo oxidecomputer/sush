@@ -41,7 +41,7 @@ use crate::gossip::ConnectedBaseboards;
 use crate::job::SocketSender;
 use crate::locker::Locker;
 use crate::locker::boundary::BoundaryStore;
-use crate::messages::v1::{JobRequest, JobStartParams, Request, SessionRequest};
+use crate::messages::latest::{JobRequest, JobStartParams, Request, SessionRequest};
 use crate::output::{JobOutputDir, JobOutputFileStream};
 use crate::state::{GossipNetwork, State, StateManager};
 
