@@ -324,7 +324,21 @@ pub trait SushApi {
         params: PathParams<JobTargetParams>,
         query: QueryParams<JobStartQuery>,
         body: TypedBody<JobStartBody>,
-    ) -> Result<HttpResponseOk<JobStarted>, HttpError>;
+    ) -> Result<HttpResponseOk<JobStarted>, HttpError> {
+        let JobTargetParams { job_id, target: _ } = params.into_inner();
+        let body = body.try_map(|body| {
+            if *body.job.job_id() == job_id {
+                Ok(body)
+            } else {
+                Err(HttpError::for_client_error(
+                    None,
+                    ClientErrorStatusCode::BAD_REQUEST,
+                    String::from("Path parameter job ID does not match body"),
+                ))
+            }
+        })?;
+        Self::job_start(ctx, headers, query, body).await
+    }
 
     /// Start an authorized job.
     #[endpoint {
@@ -339,7 +353,10 @@ pub trait SushApi {
         params: PathParams<JobTargetParams>,
         query: QueryParams<v1::JobStartParams>,
         body: TypedBody<SignedJob>,
-    ) -> Result<HttpResponseOk<JobStarted>, HttpError>;
+    ) -> Result<HttpResponseOk<JobStarted>, HttpError> {
+        let body = body.map(|job| JobStartBody { job, session: None });
+        Self::job_start_v4(ctx, headers, params, query.map(From::from), body).await
+    }
 
     /// Stop a (running) job.
     #[endpoint { method = POST, path = "/jobs/{job_id}/stop" }]

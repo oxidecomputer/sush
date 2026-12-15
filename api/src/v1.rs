@@ -40,3 +40,23 @@ pub struct JobStartParams {
     #[serde(skip_serializing_if = "JobWait::is_none")]
     pub wait: JobWait,
 }
+
+impl From<JobStartParams> for crate::JobStartQuery {
+    fn from(params: JobStartParams) -> Self {
+        let JobStartParams {
+            limits,
+            term,
+            rows,
+            cols,
+            wait,
+        } = params;
+        Self {
+            limits,
+            term,
+            rows,
+            cols,
+            wait,
+            via: None,
+        }
+    }
+}
