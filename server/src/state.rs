@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use futures::{FutureExt as _, Stream, StreamExt};
+use iddqd::{IdOrdItem, IdOrdMap, id_upcast};
 use rumors::{CausalMessages, Network, Rumors, Version};
 use sled_hardware_types::BaseboardId;
 use slog::{Logger, debug, error, info, o, warn};
@@ -46,7 +47,7 @@ use crate::rack::Rack;
 pub type AttachmentPoints = BTreeMap<JobId, watch::Receiver<Option<SocketSender>>>;
 pub type GossipNetwork = Rumors<VersionedMessage, SushBookmark>;
 pub type GossipSeed = Seed<VersionedMessage>;
-pub type QueuedJobs = BTreeMap<JobId, QueuedJob>;
+pub type QueuedJobs = IdOrdMap<QueuedJob>;
 
 /// Maximum number of jobs a session may have queued (submitted, but not
 /// yet next in the causal chain to run). Bounds memory in the presence
@@ -62,6 +63,16 @@ pub struct QueuedJob {
     pub params: JobStartParams,
     pub sleds: BTreeSet<BaseboardId>,
     pub replayed: bool,
+}
+
+impl IdOrdItem for QueuedJob {
+    type Key<'a> = &'a JobId;
+
+    fn key(&self) -> Self::Key<'_> {
+        self.job.job_id()
+    }
+
+    id_upcast!();
 }
 
 #[derive(Clone, Debug, Default)]
@@ -349,11 +360,11 @@ impl State {
     /// When a session ends, skip queued jobs and stop running ones.
     fn end_session_jobs(&self, now: DateTime<Utc>) -> Vec<Output> {
         let mut outputs = Vec::new();
-        for (job_id, queued) in self.session.queued_jobs().into_iter().flatten() {
+        for queued in self.session.queued_jobs().into_iter().flatten() {
             if !queued.replayed && queued.sleds.contains(self.rack.own_baseboard()) {
                 outputs.push(Output::job_event(
                     self.rack.own_baseboard(),
-                    JobEvent::Skipped(*job_id, now, SkipReason::SessionEnded),
+                    JobEvent::Skipped(*queued.job.job_id(), now, SkipReason::SessionEnded),
                 ));
             }
         }
@@ -1004,7 +1015,7 @@ impl State {
             // queue to keep the causal chain whole, but only jobs
             // targeting this sled that can actually run here record
             // a local status.
-            queued_jobs.insert(job_id, queued);
+            queued_jobs.insert_overwrite(queued);
             if targeted && !replayed {
                 self.history.set_job_status(
                     &job_id,
