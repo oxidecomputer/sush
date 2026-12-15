@@ -4,8 +4,7 @@
 
 //! Oxide Support Shell API
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::collections::BTreeSet;
 
 use dropshot::{
     Body, ClientErrorStatusCode, ClientSpecifiesVersionInHeader, Header, HttpError, HttpResponseOk,
@@ -17,7 +16,6 @@ use http_range_header::{SyntacticallyCorrectRange as Range, parse_range_header};
 use hyper::Response;
 use hyper::header::HeaderName;
 use schemars::JsonSchema;
-use serde::de::{Deserializer, Error as DeserializeError, IntoDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use sled_hardware_types::{BaseboardId, BaseboardIdParseError};
 use strum::{Display, EnumString};
@@ -47,6 +45,7 @@ api_versions!([
     // |  example for the next person.
     // v
     // (next_int, IDENT),
+    (5, JOB_START_PATH),
     (4, SESSION_SETUP),
     (3, SESSION_ACCESS),
     (2, JOB_RECORDS),
@@ -300,14 +299,30 @@ pub trait SushApi {
     /// If session details are provided, also start a new session.
     #[endpoint {
         method = POST,
-        path = "/jobs/{job_id}/start/{target}",
-        versions = VERSION_SESSION_SETUP..,
+        path = "/jobs",
+        versions = VERSION_JOB_START_PATH..,
     }]
     async fn job_start(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
+        query: QueryParams<JobStartQuery>,
+        body: TypedBody<JobStartBody>,
+    ) -> Result<HttpResponseOk<JobStarted>, HttpError>;
+
+    /// Start an authorized job.
+    ///
+    /// If session details are provided, also start a new session.
+    #[endpoint {
+        operation_id = "job_start",
+        method = POST,
+        path = "/jobs/{job_id}/start/{target}",
+        versions = VERSION_SESSION_SETUP..VERSION_JOB_START_PATH,
+    }]
+    async fn job_start_v4(
+        ctx: RequestContext<Self::Context>,
+        headers: Header<Authorization>,
         params: PathParams<JobTargetParams>,
-        query: QueryParams<JobStartParams>,
+        query: QueryParams<JobStartQuery>,
         body: TypedBody<JobStartBody>,
     ) -> Result<HttpResponseOk<JobStarted>, HttpError>;
 
@@ -567,31 +582,29 @@ pub struct JobStarted {
     pub sleds: BTreeSet<BaseboardId>,
 }
 
-/// Job parameters _not_ specified in the signed job request.
-#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+/// Job parameters _not_ specified in the signed job request,
+/// plus a routing hint for the proxy.
+// It would be nice to flatten `v1::JobStartParams` here,
+// but that hits the same Serde bug as `JobLimits`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default)]
-pub struct JobStartParams {
-    #[serde(flatten, deserialize_with = "deserialize_job_limits")]
+pub struct JobStartQuery {
+    #[serde(flatten, deserialize_with = "JobLimits::deserialize_lenient")]
     pub limits: JobLimits,
 
     /// Terminal type for interactive jobs.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub term: Option<String>,
 
     /// Terminal window height for interactive jobs.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
 
     /// Terminal window width for interactive jobs.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cols: Option<u16>,
 
     /// Wait for the job to start or stop.
-    #[serde(skip_serializing_if = "JobWait::is_none")]
     pub wait: JobWait,
 
     /// Where a proxy should route the job request.
-    #[serde(skip_serializing)]
     pub via: Option<String>,
 }
 
@@ -656,51 +669,6 @@ pub struct JobHistoryParams {
     /// Maximum number of jobs to list; 0 means a server-determined maximum.
     pub limit: u32,
     pub offset: u32,
-}
-
-/// This deserialization method is a work-around for a bug in Serde; see
-/// [sush#3](https://github.com/oxidecomputer/sush/pull/3#discussion_r2613036692) and
-/// [serde#1183](https://github.com/serde-rs/serde/issues/1183#issuecomment-668315831).
-/// Luckily limits are homogeneous, so it's pretty simple.
-pub(crate) fn deserialize_job_limits<'de, D>(de: D) -> Result<JobLimits, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct LimitsVisitor;
-
-    impl<'de> Visitor<'de> for LimitsVisitor {
-        type Value = JobLimits;
-
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("a homogeneous map of process limits")
-        }
-
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: MapAccess<'de>,
-        {
-            /// Limits arrive as strings in query parameters and as
-            /// integers on binary wires.
-            #[derive(Deserialize)]
-            #[serde(untagged)]
-            enum Limit {
-                Number(u64),
-                String(String),
-            }
-
-            let mut limits = BTreeMap::<String, u64>::new();
-            while let Some((key, value)) = map.next_entry::<String, Limit>()? {
-                let value = match value {
-                    Limit::Number(value) => value,
-                    Limit::String(value) => value.parse().map_err(DeserializeError::custom)?,
-                };
-                limits.insert(key, value);
-            }
-            <JobLimits as Deserialize>::deserialize(limits.into_deserializer())
-        }
-    }
-
-    de.deserialize_map(LimitsVisitor)
 }
 
 #[derive(Deserialize, JsonSchema)]

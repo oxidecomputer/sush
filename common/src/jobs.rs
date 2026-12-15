@@ -15,6 +15,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rlimit::Resource;
 use schemars::schema::{Schema, SchemaObject};
 use schemars::{JsonSchema, SchemaGenerator};
+use serde::de::{Deserializer, Error as DeserializeError, IntoDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 pub use sled_hardware_types::BaseboardId;
 use sled_hardware_types::BaseboardIdParseError;
@@ -785,6 +786,52 @@ impl JobLimits {
                 .min(ceiling.max_fsize)
                 .min(hard(Resource::FSIZE)?),
         })
+    }
+
+    /// Deserialize flattened limits whose values may be strings
+    /// or integers. This works around a bug in Serde; see
+    /// [sush#3](https://github.com/oxidecomputer/sush/pull/3#discussion_r2613036692) and
+    /// [serde#1183](https://github.com/serde-rs/serde/issues/1183#issuecomment-668315831).
+    /// Luckily limits are homogeneous, so it's pretty simple.
+    pub fn deserialize_lenient<'de, D>(de: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct LimitsVisitor;
+
+        impl<'de> Visitor<'de> for LimitsVisitor {
+            type Value = JobLimits;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a homogeneous map of process limits")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                /// Limits arrive as strings in query parameters and as
+                /// integers on binary wires.
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum Limit {
+                    Number(u64),
+                    String(String),
+                }
+
+                let mut limits = BTreeMap::<String, u64>::new();
+                while let Some((key, value)) = map.next_entry::<String, Limit>()? {
+                    let value = match value {
+                        Limit::Number(value) => value,
+                        Limit::String(value) => value.parse().map_err(DeserializeError::custom)?,
+                    };
+                    limits.insert(key, value);
+                }
+                <JobLimits as Deserialize>::deserialize(limits.into_deserializer())
+            }
+        }
+
+        de.deserialize_map(LimitsVisitor)
     }
 }
 

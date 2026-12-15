@@ -110,8 +110,6 @@ async fn client_server() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target("*")
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)
@@ -191,8 +189,6 @@ async fn v1_status_maps() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target("*")
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)
@@ -401,8 +397,7 @@ async fn client_proxy_server() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target(test_baseboard_id().to_string())
+        .via(test_baseboard_id().to_string())
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)
@@ -555,8 +550,7 @@ async fn interactive_job() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target(test_baseboard_id().to_string())
+        .via(test_baseboard_id().to_string())
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)
@@ -829,8 +823,7 @@ async fn streaming_job() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target(test_baseboard_id().to_string())
+        .via(test_baseboard_id().to_string())
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)
@@ -960,8 +953,7 @@ async fn streaming_job_linger() {
     } = JobLimits::default();
     client
         .job_start()
-        .job_id(job_id)
-        .target(test_baseboard_id().to_string())
+        .via(test_baseboard_id().to_string())
         .max_cpu(max_cpu)
         .max_mem(max_mem)
         .max_fsize(max_fsize)

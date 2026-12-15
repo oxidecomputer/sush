@@ -22,7 +22,6 @@ use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 use x509_cert::Certificate;
 
-use sush_api::JobStartParams;
 use sush_common::jobs::{
     JobId, JobStatus, JobStatusMap, LastJob, ProcessError, Session, SessionId, SessionPreimage,
     SessionSeq, SkipReason, VerifiedJob,
@@ -41,7 +40,9 @@ use crate::job::SocketSender;
 use crate::locker::Locker;
 use crate::locker::bookmark::SushBookmark;
 use crate::locker::boundary::{Boundary, BoundaryStore};
-use crate::messages::v0::{Event, JobEvent, JobRequest, Message, Request, SessionRequest};
+use crate::messages::v1::{
+    Event, JobEvent, JobRequest, JobStartParams, Message, Request, SessionRequest,
+};
 use crate::messages::{VersionedMessage, VersionedMessage::*};
 use crate::output::JobOutputDir;
 use crate::rack::Rack;
@@ -492,7 +493,30 @@ impl State {
         message: &Arc<VersionedMessage>,
     ) -> Vec<Output> {
         match message.as_ref() {
-            V0(Message::Request(request)) => {
+            V0(message) => {
+                self.handle_message(log, now, network, incoming_version, &message.clone().into())
+            }
+            V1(message) => self.handle_message(log, now, network, incoming_version, message),
+            Unknown { version, .. } => {
+                if self.rack.unknown_version(version.clone()) {
+                    warn!(log, "ignoring messages from a newer peer"; "version" => version);
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    #[must_use]
+    fn handle_message(
+        &mut self,
+        log: &Logger,
+        now: DateTime<Utc>,
+        network: Option<Network>,
+        incoming_version: &Version,
+        message: &Message,
+    ) -> Vec<Output> {
+        match message {
+            Message::Request(request) => {
                 let actor = request.actor();
                 let log = log.new(o!("actor" => actor.to_string()));
                 match request {
@@ -514,14 +538,8 @@ impl State {
                     ),
                 }
             }
-            V0(Message::Event(baseboard_id, event)) => {
+            Message::Event(baseboard_id, event) => {
                 self.handle_event(log, incoming_version, baseboard_id, event)
-            }
-            Unknown { version, .. } => {
-                if self.rack.unknown_version(version.clone()) {
-                    warn!(log, "ignoring messages from a newer peer"; "version" => version);
-                }
-                Vec::new()
             }
         }
     }

@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use x509_cert::name::Name;
 use x509_cert::time::Validity;
 
-use sush_api::{JobStartParams, JobWait, SessionDetails};
+use sush_api::{JobWait, SessionDetails};
 use sush_client::context::Authz;
 use sush_client::{Client, ResponseValue};
 use sush_common::authn::{Challenge, ChallengeResponse, Credentials, Identity, RequestKey};
@@ -43,6 +43,7 @@ use sush_common::targets::{Cubbies, Target};
 use sush_server::executor::PathIsolation;
 use sush_server::gossip::ConnectedBaseboards;
 use sush_server::locker::Locker;
+use sush_server::messages::v1::JobStartParams;
 use sush_server::output::{JobOutputDir, JobOutputFileStream};
 use sush_server::state::{GossipNetwork, GossipSeed};
 use sush_server::{JobManager, seed_gossip};
@@ -279,10 +280,8 @@ pub async fn start_session(
     mgr.job_start(
         authn,
         job.clone().into_signed(),
-        JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        },
+        JobStartParams::default(),
+        JobWait::Stop,
         Some(&details),
     )
     .await

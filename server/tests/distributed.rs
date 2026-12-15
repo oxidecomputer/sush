@@ -22,7 +22,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use chrono::Utc;
-use sush_api::{JobStartParams, JobStopParams, JobWait, SessionDetails};
+use sush_api::{JobStopParams, JobWait, SessionDetails};
 use sush_common::jobs::{
     JobId, JobMode, JobOutputState, JobStartRequest, JobStatus, ProcessError, Session,
     SessionClientNonce, SessionId, SessionPreimage, SessionSeq, SessionSignerNonce,
@@ -36,7 +36,7 @@ use sush_server::gossip::spawn_gossip;
 use sush_server::locker::Locker;
 use sush_server::locker::bookmark::BOOKMARK;
 use sush_server::manager::SessionJob;
-use sush_server::messages::v0::{Event, JobEvent, JobRequest, Message, Request};
+use sush_server::messages::v1::{Event, JobEvent, JobRequest, JobStartParams, Message, Request};
 use sush_server::output::JobOutputDir;
 use sush_server::state::GossipNetwork;
 use sush_server::{JobError, JobManager, seed_gossip};
@@ -181,10 +181,8 @@ async fn jobs_gossip_between_sleds() {
         .job_start(
             &authn_a,
             job,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await
@@ -273,11 +271,11 @@ async fn first_job_needs_ceremony_sled() {
     let job = sign_job(&mut root, job_id, session_id, "true").await;
     let params = JobStartParams::default();
     assert!(matches!(
-        b.mgr.job_start(&authn_b, job.clone(), params.clone(), Some(&details)).await,
+        b.mgr.job_start(&authn_b, job.clone(), params.clone(), JobWait::None, Some(&details)).await,
         Err(JobError::OtherSled(id, sled)) if id == session_id && sled == a.baseboard
     ));
     a.mgr
-        .job_start(&authn_a, job, params, Some(&details))
+        .job_start(&authn_a, job, params, JobWait::None, Some(&details))
         .await
         .unwrap();
     for (name, sled, authn) in [("A", &a, &authn_a), ("B", &b, &authn_b)] {
@@ -341,14 +339,16 @@ async fn listed_sled_checks_own_cubby() {
             ))
             .await
             .unwrap();
-        let wait = JobStartParams {
-            wait: JobWait::Stop,
-            ..Default::default()
-        };
         let sleds = loop {
             match a
                 .mgr
-                .job_start(&authn, job.clone(), wait.clone(), Some(&details))
+                .job_start(
+                    &authn,
+                    job.clone(),
+                    JobStartParams::default(),
+                    JobWait::Stop,
+                    Some(&details),
+                )
                 .await
             {
                 Ok(sleds) => break sleds,
@@ -436,10 +436,8 @@ async fn stop_waits_for_remote_sleds() {
         .job_start(
             &authn,
             job,
-            JobStartParams {
-                wait: JobWait::Start,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Start,
             Some(&details),
         )
         .await
@@ -498,13 +496,10 @@ async fn unverified_job_is_refused() {
         job.key_id().clone(),
         other.signature().clone(),
     );
-    let params = JobStartParams {
-        wait: JobWait::Stop,
-        ..Default::default()
-    };
+    let params = JobStartParams::default;
     assert!(matches!(
         a.mgr
-            .job_start(&authn, forged, params.clone(), Some(&details))
+            .job_start(&authn, forged, params(), JobWait::Stop, Some(&details))
             .await,
         Err(JobError::UnverifiedJob(_))
     ));
@@ -513,7 +508,7 @@ async fn unverified_job_is_refused() {
 
     // The signed job then runs in its place.
     a.mgr
-        .job_start(&authn, job, params, Some(&details))
+        .job_start(&authn, job, params(), JobWait::Stop, Some(&details))
         .await
         .unwrap();
     assert!(a.mgr.job_status(&authn, &job_id).await.is_ok_and(|map| {
@@ -626,7 +621,13 @@ async fn stolen_first_job_never_starts_session() {
     let stolen = sign_job(&mut root, next.next_job_id(), next_id, "true").await;
     assert!(matches!(
         a.mgr
-            .job_start(&authn_forger, stolen, JobStartParams::default(), Some(&details))
+            .job_start(
+                &authn_forger,
+                stolen,
+                JobStartParams::default(),
+                JobWait::None,
+                Some(&details),
+            )
             .await,
         Err(JobError::StaleNonce(id)) if id == next_id
     ));
@@ -666,7 +667,13 @@ async fn stolen_first_job_never_starts_session() {
     let job = sign_job(&mut root, stale.next_job_id(), stale_id, "true").await;
     assert!(matches!(
         a.mgr
-            .job_start(&authn, job, JobStartParams::default(), Some(&details))
+            .job_start(
+                &authn,
+                job,
+                JobStartParams::default(),
+                JobWait::None,
+                Some(&details),
+            )
             .await,
         Err(JobError::SessionNotCurrent(id)) if id == stale_id
     ));
@@ -687,9 +694,8 @@ async fn stolen_first_job_never_starts_session() {
         .job_start(
             &authn,
             second,
-            JobStartParams {
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::None,
             Some(&details),
         )
         .await
@@ -698,10 +704,8 @@ async fn stolen_first_job_never_starts_session() {
         .job_start(
             &authn,
             first,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             None,
         )
         .await
@@ -752,10 +756,8 @@ async fn rejoining_replays_without_reexecuting() {
         .job_start(
             &authn_a,
             job,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await
@@ -798,10 +800,8 @@ async fn rejoining_replays_without_reexecuting() {
         .job_start(
             &authn_a,
             job,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await
@@ -1016,10 +1016,8 @@ async fn start_session(
         .job_start(
             authn,
             job.clone(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await
@@ -1094,10 +1092,8 @@ async fn session_resumes_at_stored_successor() {
         .job_start(
             &authn_b,
             j1.clone(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             None,
         )
         .await
@@ -1109,10 +1105,8 @@ async fn session_resumes_at_stored_successor() {
         .job_start(
             &authn_b,
             j2.clone(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             None,
         )
         .await
@@ -1148,15 +1142,7 @@ async fn session_resumes_at_stored_successor() {
     let j3_id = session.next_job_id();
     let j3 = sign_job_for(&mut root, j3_id, session_id, "true", &b.baseboard).await;
     b.mgr
-        .job_start(
-            &authn_b,
-            j3,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
-            None,
-        )
+        .job_start(&authn_b, j3, JobStartParams::default(), JobWait::Stop, None)
         .await
         .unwrap();
     assert!(
@@ -1243,10 +1229,8 @@ async fn supersession_crosses_networks() {
         .job_start(
             &authn_x,
             j1.clone(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             None,
         )
         .await
@@ -1286,10 +1270,8 @@ async fn supersession_crosses_networks() {
         .job_start(
             &authn_x,
             j2.clone(),
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             None,
         )
         .await
@@ -1328,7 +1310,7 @@ async fn supersession_crosses_networks() {
     let j3_id = session1.next_job_id();
     let j3 = sign_job_for(&mut root, j3_id, session1_id, "true", &x.baseboard).await;
     x.mgr
-        .job_start(&authn_x, j3, JobStartParams::default(), None)
+        .job_start(&authn_x, j3, JobStartParams::default(), JobWait::None, None)
         .await
         .unwrap();
     eventually("the old session is superseded", 120, async || {
@@ -1364,15 +1346,7 @@ async fn supersession_crosses_networks() {
     let j4_id = session3.next_job_id();
     let j4 = sign_job_for(&mut root, j4_id, session3_id, "true", &x.baseboard).await;
     x.mgr
-        .job_start(
-            &authn_x,
-            j4,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
-            None,
-        )
+        .job_start(&authn_x, j4, JobStartParams::default(), JobWait::Stop, None)
         .await
         .unwrap();
     assert!(
@@ -1404,7 +1378,7 @@ async fn supersession_crosses_networks() {
     let j5_id = session2.next_job_id();
     let j5 = sign_job_for(&mut root, j5_id, session2_id, "true", &x.baseboard).await;
     x.mgr
-        .job_start(&authn_x, j5, JobStartParams::default(), None)
+        .job_start(&authn_x, j5, JobStartParams::default(), JobWait::None, None)
         .await
         .unwrap();
     eventually("session two is superseded as well", 120, async || {
@@ -1471,9 +1445,8 @@ async fn witnessed_session_survives_restart() {
         .job_start(
             &authn_a,
             j1.clone(),
-            JobStartParams {
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::None,
             Some(&details),
         )
         .await
@@ -1505,7 +1478,7 @@ async fn witnessed_session_survives_restart() {
     let j2_id = session.next_job_id();
     let j2 = sign_job_for(&mut root, j2_id, session_id, "true", &b.baseboard).await;
     a.mgr
-        .job_start(&authn_a, j2, JobStartParams::default(), None)
+        .job_start(&authn_a, j2, JobStartParams::default(), JobWait::None, None)
         .await
         .unwrap();
     eventually("the session's next job runs on B", 120, async || {
@@ -1665,10 +1638,8 @@ async fn gossip_survives_bookmark_failure() {
         .job_start(
             &authn_a,
             job,
-            JobStartParams {
-                wait: JobWait::Stop,
-                ..Default::default()
-            },
+            JobStartParams::default(),
+            JobWait::Stop,
             Some(&details),
         )
         .await

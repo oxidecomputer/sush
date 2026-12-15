@@ -11,10 +11,10 @@ use ciborium::{Value, de::from_reader as from_cbor, ser::into_writer as into_cbo
 use serde::{Deserialize, Serialize};
 use sled_hardware_types::BaseboardId;
 
-use sush_api::JobStartParams;
+use sush_api::JobWait;
 use sush_common::jobs::JobOutputState;
 use sush_common::jobs::{
-    Access, JobId, ProcessError, SessionId, SessionPreimage, SignedJob, SkipReason,
+    Access, JobId, JobLimits, ProcessError, SessionId, SessionPreimage, SignedJob, SkipReason,
 };
 use sush_common::keys::KeyId;
 use sush_common::version::VersionInfo;
@@ -44,10 +44,13 @@ pub enum VersionedMessage {
     /// The initial message format.
     V0(v0::Message),
 
-    Unknown {
-        version: String,
-        message: Vec<u8>,
-    },
+    /// Job start requests drop their wait mode (previously ignored).
+    /// Concurrent with HTTP API version 5.0.0, which split the query
+    /// struct from the gossip struct.
+    V1(v1::Message),
+
+    /// A version we don't yet understand.
+    Unknown { version: String, message: Vec<u8> },
 }
 
 impl Serialize for VersionedMessage {
@@ -55,6 +58,9 @@ impl Serialize for VersionedMessage {
         match self {
             Self::V0(message) => {
                 serializer.serialize_newtype_variant("VersionedMessage", 0, "V0", message)
+            }
+            Self::V1(message) => {
+                serializer.serialize_newtype_variant("VersionedMessage", 1, "V1", message)
             }
             // Emit what was received.
             Self::Unknown { message, .. } => {
@@ -85,6 +91,7 @@ impl<'de> Deserialize<'de> for VersionedMessage {
                 };
                 Ok(match version.as_str() {
                     "V0" => VersionedMessage::V0(map.next_value()?),
+                    "V1" => VersionedMessage::V1(map.next_value()?),
                     _ => {
                         let value: Value = map.next_value()?;
                         let whole = Value::Map(vec![(Value::Text(version.clone()), value)]);
@@ -178,28 +185,6 @@ pub mod v0 {
         pub fn job(actor: KeyId, request: JobRequest) -> Self {
             Self::Job(Box::new(Attributed { actor, request }))
         }
-
-        pub fn actor(&self) -> &KeyId {
-            match self {
-                Self::Session(r) => r.as_parts().0,
-                Self::Job(r) => r.as_parts().0,
-            }
-        }
-
-        pub fn kind(&self) -> &'static str {
-            match self {
-                Self::Session(r) => match r.request {
-                    SessionRequest::Stop(_) => "session stop",
-                    SessionRequest::Skip(..) => "session skip",
-                    SessionRequest::Allow(..) => "session allow",
-                    SessionRequest::Deny(..) => "session deny",
-                },
-                Self::Job(r) => match r.request {
-                    JobRequest::Start(..) => "job start",
-                    JobRequest::Stop(_) => "job stop",
-                },
-            }
-        }
     }
 
     #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -220,6 +205,30 @@ pub mod v0 {
             Option<SessionPreimage>,
         ),
         Stop(JobId),
+    }
+
+    /// Job parameters _not_ specified in the signed job request.
+    #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+    #[serde(default)]
+    pub struct JobStartParams {
+        #[serde(flatten, deserialize_with = "JobLimits::deserialize_lenient")]
+        pub limits: JobLimits,
+
+        /// Terminal type for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub term: Option<String>,
+
+        /// Terminal window height for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows: Option<u16>,
+
+        /// Terminal window width for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cols: Option<u16>,
+
+        /// Wait for the job to start or stop.
+        #[serde(skip_serializing_if = "JobWait::is_none")]
+        pub wait: JobWait,
     }
 
     #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -253,20 +262,169 @@ pub mod v0 {
     }
 }
 
+pub mod v1 {
+    use super::*;
+
+    pub use super::v0::{Attributed, Event, JobEvent, SessionRequest};
+
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[allow(clippy::large_enum_variant)]
+    pub enum Message {
+        Request(Request),
+        Event(BaseboardId, Event),
+    }
+
+    impl From<Message> for VersionedMessage {
+        fn from(message: Message) -> Self {
+            Self::V1(message)
+        }
+    }
+
+    impl Versioned for Message {
+        const VERSION: u16 = 1;
+    }
+
+    impl Wire for Message {
+        type Previous = v0::Message;
+    }
+
+    impl From<v0::Message> for Message {
+        fn from(message: v0::Message) -> Self {
+            use v0::Message::*;
+            match message {
+                Request(request) => Self::Request(request.into()),
+                Event(baseboard, event) => Self::Event(baseboard, event),
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    pub enum Request {
+        Session(Box<Attributed<SessionRequest>>),
+        Job(Box<Attributed<JobRequest>>),
+    }
+
+    impl Request {
+        pub fn session(actor: KeyId, request: SessionRequest) -> Self {
+            Self::Session(Box::new(Attributed { actor, request }))
+        }
+
+        pub fn job(actor: KeyId, request: JobRequest) -> Self {
+            Self::Job(Box::new(Attributed { actor, request }))
+        }
+
+        pub fn actor(&self) -> &KeyId {
+            match self {
+                Self::Session(r) => r.as_parts().0,
+                Self::Job(r) => r.as_parts().0,
+            }
+        }
+
+        pub fn kind(&self) -> &'static str {
+            match self {
+                Self::Session(r) => match r.request {
+                    SessionRequest::Stop(_) => "session stop",
+                    SessionRequest::Skip(..) => "session skip",
+                    SessionRequest::Allow(..) => "session allow",
+                    SessionRequest::Deny(..) => "session deny",
+                },
+                Self::Job(r) => match r.request {
+                    JobRequest::Start(..) => "job start",
+                    JobRequest::Stop(_) => "job stop",
+                },
+            }
+        }
+    }
+
+    impl From<v0::Request> for Request {
+        fn from(request: v0::Request) -> Self {
+            use v0::Request::*;
+            match request {
+                Session(request) => Self::Session(request),
+                Job(request) => {
+                    let Attributed { actor, request } = *request;
+                    Self::job(actor, request.into())
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[allow(clippy::large_enum_variant)]
+    pub enum JobRequest {
+        Start(
+            SignedJob,
+            JobStartParams,
+            BTreeSet<BaseboardId>,
+            Option<SessionPreimage>,
+        ),
+        Stop(JobId),
+    }
+
+    impl From<v0::JobRequest> for JobRequest {
+        fn from(request: v0::JobRequest) -> Self {
+            use v0::JobRequest::*;
+            match request {
+                Start(job, params, sleds, preimage) => {
+                    Self::Start(job, params.into(), sleds, preimage)
+                }
+                Stop(job_id) => Self::Stop(job_id),
+            }
+        }
+    }
+
+    /// Job parameters _not_ specified in the signed job request.
+    #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+    #[serde(default)]
+    pub struct JobStartParams {
+        #[serde(flatten, deserialize_with = "JobLimits::deserialize_lenient")]
+        pub limits: JobLimits,
+
+        /// Terminal type for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub term: Option<String>,
+
+        /// Terminal window height for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows: Option<u16>,
+
+        /// Terminal window width for interactive jobs.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cols: Option<u16>,
+    }
+
+    impl From<v0::JobStartParams> for JobStartParams {
+        fn from(params: v0::JobStartParams) -> Self {
+            let v0::JobStartParams {
+                limits,
+                term,
+                rows,
+                cols,
+                wait: _,
+            } = params;
+            Self {
+                limits,
+                term,
+                rows,
+                cols,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod wire_format {
     use std::collections::BTreeSet;
     use std::env;
     use std::fs::{read, read_dir, write};
 
-    use sush_api::JobWait;
     use sush_common::hash::hash;
     use sush_common::jobs::{
         JobMode, JobStartRequest, SessionSeq, SessionSignerNonce, SessionSushNonce,
     };
     use sush_common::keys::{EncodedSignature, Signed};
 
-    use super::v0::*;
+    use super::v1::*;
     use super::*;
 
     /// Serialize a message as rumors does (CBOR) and compare against
@@ -342,8 +500,11 @@ mod wire_format {
     }
 
     /// One sample per leaf of [`snapshot_name`]'s match, the inputs
-    /// to [`wire_formats`].
-    fn samples() -> Vec<Message> {
+    /// to [`wire_formats`]. Samples are built in the oldest format so
+    /// that every format can be pinned by converting them up.
+    fn samples() -> Vec<v0::Message> {
+        use v0::{JobRequest, JobStartParams, Message, Request};
+
         let actor = || key("zoo-zero");
         let session = sid("abandon-ability");
         let attach = key("able-about");
@@ -514,21 +675,24 @@ mod wire_format {
         ]
     }
 
-    /// Every sample round-trips against its pinned snapshot, and the
-    /// snapshot directory holds exactly the pinned set, so a deleted
-    /// variant cannot leave a stale snapshot behind.
+    /// Every sample round-trips against its pinned snapshot in each
+    /// format, and the snapshot directory holds exactly the pinned set,
+    /// so a deleted variant cannot leave a stale snapshot behind.
     #[test]
     fn wire_formats() {
         // The boundary module pins its record formats in the same
         // directory.
         let mut expected = BTreeSet::from(["boundary-record-v1.bin".to_string()]);
-        for message in samples() {
-            let name = snapshot_name(&message);
+        for v0 in samples() {
+            let v1 = Message::from(v0.clone());
+            let name = snapshot_name(&v1);
             assert!(
                 expected.insert(format!("{name}.bin")),
                 "two samples hit the same arm: {name}"
             );
-            assert_wire_format(name, message.into());
+            expected.insert(format!("{name}-v1.bin"));
+            assert_wire_format(name, v0.into());
+            assert_wire_format(&format!("{name}-v1"), v1.into());
         }
         let present: BTreeSet<String> = read_dir("tests/output")
             .unwrap()
@@ -542,17 +706,17 @@ mod wire_format {
     /// still fails.
     #[test]
     fn unknown_version_tolerated() {
-        let v1 = Value::Map(vec![(
-            Value::Text("V1".to_string()),
+        let newer = Value::Map(vec![(
+            Value::Text("V2".to_string()),
             Value::Map(vec![(
                 Value::Text("frob".to_string()),
                 Value::Integer(3.into()),
             )]),
         )]);
         let mut bytes = Vec::new();
-        into_cbor(&v1, &mut bytes).unwrap();
+        into_cbor(&newer, &mut bytes).unwrap();
         let decoded: VersionedMessage = from_cbor(bytes.as_slice()).unwrap();
-        assert!(matches!(&decoded, VersionedMessage::Unknown { version, .. } if version == "V1"));
+        assert!(matches!(&decoded, VersionedMessage::Unknown { version, .. } if version == "V2"));
 
         // Rumors panics when a message fails to serialize, so this
         // must not fail, and it must emit what was received.
