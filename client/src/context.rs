@@ -13,10 +13,11 @@ use clap::ValueEnum;
 use sled_hardware_types::BaseboardId;
 use x509_cert::Certificate;
 
+use sush_api::SessionDetails;
 use sush_common::authn::{BoundRequest, Credentials, Identity, RequestKey};
 use sush_common::jobs::{
     Access, JobId, JobOutputStream, JobStartRequest, JobStatusMap, Session, SessionClientNonce,
-    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SignedJob,
+    SessionId, SessionSeq, SessionSignerNonce, SessionSushNonce, SessionView, SignedJob,
 };
 use sush_common::keys::{KeyId, SshPublicKey};
 use sush_common::targets::SledVersion;
@@ -79,6 +80,27 @@ pub enum StatusDisplayStyle {
     #[default]
     Medium,
     Full,
+}
+
+/// Where the next job occurs in its session. Homologous to the
+/// same-named type in the server, except has `SessionDetails`
+/// instead of a `SessionPreimage`.
+#[derive(Debug)]
+pub enum SessionJob {
+    /// The job starts the session.
+    First(SessionDetails),
+
+    /// The job continues the session.
+    Subsequent,
+}
+
+impl SessionJob {
+    pub fn into_details(self) -> Option<SessionDetails> {
+        match self {
+            Self::First(details) => Some(details),
+            Self::Subsequent => None,
+        }
+    }
 }
 
 /// What to show when a job starts.
@@ -154,18 +176,17 @@ pub trait CommandContext: Clone + Send + Sync {
     fn set_credentials(&mut self, credentials: Option<Authz>) {
         self.authz_signer().set(credentials)
     }
-    fn pending_client_nonce(&self) -> Option<SessionClientNonce> {
+    fn pending_ceremony(&self) -> Option<(BaseboardId, SessionClientNonce)> {
         None
     }
-    fn save_client_nonce(&self, _client_nonce: SessionClientNonce) {}
+    fn save_ceremony(&self, _baseboard: &BaseboardId, _client_nonce: SessionClientNonce) {}
+    fn session_job(&self) -> SessionJob {
+        SessionJob::Subsequent
+    }
+    fn first_job_started(&mut self) {}
     fn session_id(&self) -> Option<SessionId>;
     fn next_job_id(&self) -> Result<JobId, CommandError>;
-    fn session_start_params(
-        &self,
-        baseboard_id: BaseboardId,
-        client_nonce: SessionClientNonce,
-        sush_nonce: SessionSushNonce,
-    );
+    fn session_start_params(&self, baseboard_id: BaseboardId, sush_nonce: SessionSushNonce);
     fn job_start_params(&self, request: &JobStartRequest);
     fn really_supersede(&mut self, session_id: SessionId) -> Result<(), CommandError>;
     fn session_created(
@@ -174,8 +195,9 @@ pub trait CommandContext: Clone + Send + Sync {
         signer_nonce: SessionSignerNonce,
         seq: SessionSeq,
     );
-    fn session_started(&mut self, session: Session, force: bool);
+    fn session_started(&mut self, session: Session, details: SessionDetails, show: bool);
     fn session_joined(&mut self, session: Session, force: bool);
+    fn session_pending(&mut self, current: &SessionView, pending: SessionId);
     fn session_stopped(&mut self, session_id: &SessionId);
     fn access_allowed(&mut self, key_id: &KeyId, access: Access);
     fn access_denied(&mut self, key_id: &KeyId);

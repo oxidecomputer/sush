@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex as SyncMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use http_range_header::SyntacticallyCorrectRange as Range;
@@ -23,11 +23,11 @@ use tokio_util::sync::CancellationToken;
 use x509_cert::Certificate;
 use x509_cert::der::DecodePem as _;
 
-use sush_api::{JobStartParams, JobStopParams, JobWait};
+use sush_api::{JobStartParams, JobStopParams, JobWait, SessionDetails};
+use sush_common::authn::Nonce;
 use sush_common::jobs::{
-    Access, JobId, JobOutputStream, JobRecord, JobStatusMap, Session, SessionClientNonce,
-    SessionId, SessionPreimage, SessionSeq, SessionServerNonce, SessionSignerNonce,
-    SessionSushNonce, SessionView, SignedJob,
+    Access, JobId, JobOutputStream, JobRecord, JobStatusMap, Session, SessionId, SessionPreimage,
+    SessionServerNonce, SessionSushNonce, SessionView, SignedJob,
 };
 use sush_common::keys::{KeyError, KeyId, Verified};
 use sush_common::targets::{Cubbies, SledHealth, SledVersion, Target, UnknownCubby};
@@ -49,7 +49,7 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Debug)]
 pub struct JobManager {
     log: Logger,
-    session_server_nonce: Arc<SyncMutex<SessionServerNonce>>,
+    secret: Nonce,
     output_dir: JobOutputDir,
     own_baseboard: BaseboardId,
     connected: ConnectedBaseboards,
@@ -106,7 +106,7 @@ impl JobManager {
         info!(log, "starting sush"; "version" => LONG_VERSION);
         let (tx_req, rx_req) = mpsc::channel(16);
         let requests = ReceiverStream::new(rx_req);
-        let session_server_nonce = Arc::new(SyncMutex::new(SessionServerNonce::random()));
+        let secret = Nonce::random();
         let boundary = Arc::new(BoundaryStore::new(&log, locker));
         boundary.load().await;
         let (rx_state, join_state) = StateManager::run(
@@ -123,7 +123,7 @@ impl JobManager {
         )?;
         Ok(Self {
             log: log.new(o!("component" => "job manager")),
-            session_server_nonce,
+            secret,
             own_baseboard,
             connected,
             output_dir,
@@ -289,53 +289,61 @@ impl JobManager {
         Ok(session.into_session_id())
     }
 
-    /// Replace the current server nonce with a fresh one and return
-    /// it. A fetch is the only rotation, so a client must finish its
-    /// ceremony before the next fetch.
-    pub fn fresh_server_nonce(&self) -> SessionServerNonce {
-        let nonce = SessionServerNonce::random();
-        *self.session_server_nonce.lock().unwrap() = nonce;
-        nonce
+    pub fn server_nonce(&self, authn: &KeyId) -> SessionServerNonce {
+        let latest = self.state.borrow().history().latest_session();
+        SessionServerNonce::compute(&self.secret, authn, latest)
     }
 
-    pub async fn session_start(
+    /// Check the session details sent with a job in `session_id`, and
+    /// return whether the job starts that session or continues it.
+    fn check_session_details(
         &self,
         authn: &KeyId,
         session_id: SessionId,
-        client_nonce: SessionClientNonce,
-        signer_nonce: SessionSignerNonce,
-        seq: SessionSeq,
-    ) -> Result<(), JobError> {
-        // Verify the session ID provided by the client.
-        let server_nonce = *self.session_server_nonce.lock().unwrap();
-        let preimage = SessionPreimage {
-            baseboard: self.own_baseboard().clone(),
-            sush_nonce: SessionSushNonce::compute(client_nonce, server_nonce),
-            signer_nonce,
-            seq,
-        };
-        if preimage.session_id() != session_id {
-            return Err(JobError::InvalidSessionId);
+        details: &SessionDetails,
+    ) -> Result<SessionJob, JobError> {
+        if self
+            .state
+            .borrow()
+            .session()
+            .is_some_and(|session| session.session_id() == session_id)
+        {
+            return Ok(SessionJob::Subsequent(session_id));
         }
 
-        // Every sled keeps the start pending until a verified job of the
-        // session confirms it. Wait until it is pending here, or a session
-        // that outranks it is active, so that a job sent next finds it.
-        let rank = Some((seq, session_id));
-        self.session_request(authn, SessionRequest::Start(preimage))
-            .await?;
-        self.wait_for(move |state| state.pending_rank(session_id).is_some() || state.rank() >= rank)
-            .await
+        let SessionDetails {
+            baseboard,
+            client_nonce,
+            signer_nonce,
+            seq,
+        } = details;
+        if baseboard != self.own_baseboard() {
+            return Err(JobError::OtherSled(session_id, baseboard.clone()));
+        }
+
+        let preimage = SessionPreimage {
+            baseboard: baseboard.clone(),
+            sush_nonce: SessionSushNonce::compute(*client_nonce, self.server_nonce(authn)),
+            signer_nonce: *signer_nonce,
+            seq: *seq,
+        };
+        if preimage.session_id() != session_id {
+            return Err(JobError::StaleNonce(session_id));
+        }
+
+        Ok(SessionJob::First(preimage))
     }
 
     /// This sled accepts a job only if the job's session is active here,
-    /// or if the session's start is pending here for the job to confirm.
+    /// or if the job is its session's first and would begin it.
     /// The state machine makes the final decision; this check fails fast.
-    pub fn session_check(&self, session_id: SessionId) -> Result<(), JobError> {
-        let state = self.state.borrow();
-        let rank = state.rank();
+    pub fn session_check(&self, session: &SessionJob) -> Result<(), JobError> {
+        let session_id = session.session_id();
+        let rank = self.state.borrow().rank();
         if rank.is_some_and(|(_, active)| active == session_id)
-            || state.pending_rank(session_id) > rank
+            || session
+                .preimage()
+                .is_some_and(|preimage| Some((preimage.seq, session_id)) > rank)
         {
             return Ok(());
         }
@@ -414,11 +422,12 @@ impl JobManager {
 
     /// Check that an identity has full read-write access to a session.
     fn write_check(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
-        let state = self.state.borrow();
-        let access = match state.history().session_access(&session_id) {
-            Some(access) => access.access(authn),
-            None => (state.pending_starter(session_id) == Some(authn)).then_some(Access::ReadWrite),
-        };
+        let access = self
+            .state
+            .borrow()
+            .history()
+            .session_access(&session_id)
+            .and_then(|access| access.access(authn));
         match access {
             Some(Access::ReadWrite) => Ok(()),
             _ => Err(JobError::NoWriteAccess),
@@ -458,6 +467,7 @@ impl JobManager {
         authn: &KeyId,
         job: SignedJob,
         params: JobStartParams,
+        details: Option<&SessionDetails>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
         // Check the job signature.
         self.state
@@ -477,12 +487,30 @@ impl JobManager {
         if !payload.target_matches_mode() {
             return Err(JobError::InteractiveTarget);
         }
-        let sleds = self.job_preflight(authn, payload.session_id(), payload.target())?;
+        let session_id = payload.session_id();
+        let session = match details {
+            Some(details) => self.check_session_details(authn, session_id, details)?,
+            None => SessionJob::Subsequent(session_id),
+        };
+        let sleds = self.preflight(authn, &session, payload.target())?;
 
         // Submit the job for execution.
         let wait = params.wait.to_owned();
-        self.job_request(authn, JobRequest::Start(job, params, sleds.clone()))
+        let params = JobStartParams {
+            via: None,
+            ..params
+        };
+        let rank = session
+            .preimage()
+            .map(|preimage| (preimage.seq, session_id));
+        let request = JobRequest::Start(job, params, sleds.clone(), session.into_preimage());
+        self.job_request(authn, request).await?;
+        if let Some(rank) = rank {
+            self.wait_for(|state| {
+                state.history().session_access(&session_id).is_some() || state.rank() > Some(rank)
+            })
             .await?;
+        }
         self.wait_for_job(&job_id, wait, sleds.clone()).await?;
         Ok(sleds)
     }
@@ -493,9 +521,33 @@ impl JobManager {
         authn: &KeyId,
         session_id: SessionId,
         target: &Target,
+        details: Option<&SessionDetails>,
     ) -> Result<BTreeSet<BaseboardId>, JobError> {
-        self.session_check(session_id)?;
-        self.write_check(authn, session_id)?;
+        let session = match details {
+            Some(details) => self.check_session_details(authn, session_id, details)?,
+            None => SessionJob::Subsequent(session_id),
+        };
+        self.preflight(authn, &session, target)
+    }
+
+    fn preflight(
+        &self,
+        authn: &KeyId,
+        session: &SessionJob,
+        target: &Target,
+    ) -> Result<BTreeSet<BaseboardId>, JobError> {
+        self.session_check(session)?;
+        match session {
+            // The submitter of the first job will own the new session.
+            SessionJob::First(preimage)
+                if self
+                    .state
+                    .borrow()
+                    .history()
+                    .session_access(&preimage.session_id())
+                    .is_none() => {}
+            _ => self.write_check(authn, session.session_id())?,
+        }
         self.reachable_targets(target)
     }
 
@@ -649,6 +701,41 @@ pub async fn read_certs(paths: &[impl AsRef<Path>]) -> Result<Vec<Certificate>, 
         anchors.push(Certificate::from_pem(&pem).map_err(KeyError::from)?);
     }
     Ok(anchors)
+}
+
+/// Where a submitted job occurs in its session. Homologous to the
+/// same-named type in the client, except has a `SessionPreimage`
+/// instead of `SessionDetails`.
+#[derive(Debug)]
+pub enum SessionJob {
+    /// The job starts the session.
+    First(SessionPreimage),
+
+    /// The job continues the session.
+    Subsequent(SessionId),
+}
+
+impl SessionJob {
+    pub fn session_id(&self) -> SessionId {
+        match self {
+            Self::First(preimage) => preimage.session_id(),
+            Self::Subsequent(session_id) => *session_id,
+        }
+    }
+
+    pub fn preimage(&self) -> Option<&SessionPreimage> {
+        match self {
+            Self::First(preimage) => Some(preimage),
+            Self::Subsequent(_) => None,
+        }
+    }
+
+    fn into_preimage(self) -> Option<SessionPreimage> {
+        match self {
+            Self::First(preimage) => Some(preimage),
+            Self::Subsequent(_) => None,
+        }
+    }
 }
 
 // See tests in `tests/src/manager_tests.rs`
