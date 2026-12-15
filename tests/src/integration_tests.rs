@@ -32,8 +32,8 @@ use x509_cert::der::DecodePem as _;
 
 use sush_api::sush_api_mod::api_description;
 use sush_api::{
-    JobStartBody, JobWait, VERSION_HEADER, VERSION_INITIAL, VERSION_SESSION_ACCESS, v0_1,
-    version_policy,
+    JobStartBody, JobWait, VERSION_HEADER, VERSION_INITIAL, VERSION_SESSION_ACCESS, latest_version,
+    v1, version_policy,
 };
 use sush_client::tls::client as tls_client;
 use sush_client::tunnel::{Tunnel, pipe};
@@ -262,7 +262,7 @@ async fn old_client_session_start_is_refused() {
     signer.set_claim(requester(&root));
     let client = Client::new(&format!("http://{addr}"), signer);
     let (session_id, details) = http_session_ceremony(&client, 1).await;
-    let body = v0_1::SessionStartBody {
+    let body = v1::SessionStartBody {
         client_nonce: details.client_nonce,
         signer_nonce: details.signer_nonce,
         seq: details.seq,
@@ -363,6 +363,34 @@ async fn client_proxy_server() {
         .await
         .expect("can't send request");
     assert_eq!(response.status(), 400, "expected 400 Bad Request");
+    let message = response.text().await.expect("can't read response");
+    assert!(
+        message.contains("only one `Authorization` header"),
+        "unexpected rejection: {message}"
+    );
+
+    // The proxy answers `/version` and `/iam` itself, so it checks
+    // their API version as a server would.
+    let get = async |path: &str, version: Option<String>| {
+        let mut request = reqwest::Client::new().get(format!("http://{proxy_addr}{path}"));
+        if let Some(version) = version {
+            request = request.header(VERSION_HEADER, version);
+        }
+        request.send().await.expect("can't send request").status()
+    };
+    let mut unsupported = latest_version();
+    unsupported.major += 1;
+    for path in ["/version", "/iam"] {
+        assert_eq!(get(path, None).await, 400, "{path} without a version");
+        assert_eq!(
+            get(path, Some(unsupported.to_string())).await,
+            400,
+            "{path} at {unsupported}"
+        );
+    }
+    let latest = Some(latest_version().to_string());
+    assert_eq!(get("/version", latest.clone()).await, 200);
+    assert_eq!(get("/iam", latest).await, 401, "expected a login challenge");
 
     // Attach to an interactive job through the proxy, routed by the
     // target path segment, and echo bytes over the bridged upgrade.

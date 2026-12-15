@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Types defined by API version `0.1.0` and later superseded.
+//! Types defined by API version `1.0.0` and later superseded.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

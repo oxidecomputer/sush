@@ -25,7 +25,7 @@ use sush_api::{
     AccessParam, Authorization, AuthorizedRangeRequest, JobHistoryParams, JobIdParam,
     JobOutputParams, JobStartBody, JobStartParams, JobStarted, JobStopParams, JobTargetParams,
     KeyIdParam, RoutingParam, SessionAndJobIds, SessionAndKeyIds, SessionDetails,
-    SessionDetailsQuery, SessionIdParam, SessionTargetParams, SushApi, v0_1,
+    SessionDetailsQuery, SessionIdParam, SessionTargetParams, SushApi, v1,
 };
 use sush_common::authn::{Authn, Identity};
 use sush_common::jobs::{JobRecord, SessionServerNonce, SessionView, SignedJob};
@@ -153,7 +153,7 @@ impl SushApi for ApiServer {
         preflight(ctx.context(), headers, params, details)
     }
 
-    async fn job_preflight_v0_1(
+    async fn job_preflight_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         params: PathParams<SessionTargetParams>,
@@ -175,7 +175,7 @@ impl SushApi for ApiServer {
         _ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         _params: PathParams<SessionIdParam>,
-        _body: TypedBody<v0_1::SessionStartBody>,
+        _body: TypedBody<v1::SessionStartBody>,
     ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
         let Authorization { authorization } = headers.into_inner();
         requester(authorization)?;
@@ -258,11 +258,11 @@ impl SushApi for ApiServer {
         .await
     }
 
-    async fn job_start_v0_1(
+    async fn job_start_v1(
         ctx: RequestContext<Self::Context>,
         headers: Header<Authorization>,
         path: PathParams<JobTargetParams>,
-        query: QueryParams<v0_1::JobStartParams>,
+        query: QueryParams<v1::JobStartParams>,
         body: TypedBody<SignedJob>,
     ) -> Result<HttpResponseOk<JobStarted>, HttpError> {
         start(

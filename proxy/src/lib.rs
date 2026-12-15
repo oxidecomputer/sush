@@ -25,8 +25,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use dropshot::{Body, DynamicVersionPolicy as _};
 use form_urlencoded::parse as parse_query;
-use http::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, WWW_AUTHENTICATE};
 use http::{Method, StatusCode};
 use http_body_util::{BodyExt as _, Either, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -56,6 +57,7 @@ use tokio::{select, spawn, try_join};
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
+use sush_api::version_header_policy;
 use sush_common::authn::Challenge;
 use sush_common::keys::SshPublicKey;
 use sush_common::targets::{Cubbies, SledId, Target};
@@ -301,6 +303,9 @@ fn own_version<B>(log: &Logger, request: &Request<B>) -> Option<Response<ProxyBo
     {
         return None;
     }
+    if let Some(response) = unsupported_version(log, request.headers()) {
+        return Some(response);
+    }
     let response = serde_json::to_vec(&VersionInfo::current())
         .ok()
         .and_then(|body| {
@@ -316,6 +321,24 @@ fn own_version<B>(log: &Logger, request: &Request<B>) -> Option<Response<ProxyBo
     response
 }
 
+/// Refuse a request unless the client reports an API version the servers
+/// support, and return the refusal. Servers check versions on forwarded
+/// requests.
+fn unsupported_version(log: &Logger, headers: &HeaderMap) -> Option<Response<ProxyBody>> {
+    // Synthesize a dropshot request to extract the version from.
+    // We can't use the original request because its body type
+    // is `hyper::body::Incoming` rather than `dropshot::Body`.
+    let mut request = Request::new(Body::empty());
+    *request.headers_mut() = headers.clone();
+    let error = version_header_policy()
+        .request_extract_version(&request, log)
+        .err()?;
+    Some(error_response(
+        error.status_code.as_status(),
+        error.external_message,
+    ))
+}
+
 /// What to do with a request once its login is checked.
 enum Checked {
     /// Forward it to a sled.
@@ -325,7 +348,7 @@ enum Checked {
 }
 
 /// Verify the identity claimed by a request before forwarding.
-async fn check_login(logins: &Logins, request: Request<Incoming>) -> Checked {
+async fn check_login(log: &Logger, logins: &Logins, request: Request<Incoming>) -> Checked {
     // Special-case unauthenticated endpoints (see `test::unauthenticated_endpoints`).
     if UNAUTHENTICATED
         .iter()
@@ -334,6 +357,11 @@ async fn check_login(logins: &Logins, request: Request<Incoming>) -> Checked {
         return Checked::Forward(request);
     }
 
+    if request.uri().path() == "/iam"
+        && let Some(response) = unsupported_version(log, request.headers())
+    {
+        return Checked::Answer(response);
+    }
     let (head, body) = request.into_parts();
     let mut authz_headers = head.headers.get_all(AUTHORIZATION).iter();
     let authz = authz_headers.next().and_then(|value| value.to_str().ok());
@@ -473,7 +501,7 @@ where
             if let Some(response) = own_version(&log, &request) {
                 return Ok::<_, Infallible>(response);
             }
-            let request = match check_login(&router.logins, request).await {
+            let request = match check_login(&log, &router.logins, request).await {
                 Checked::Forward(request) => request,
                 Checked::Answer(response) => return Ok(response),
             };
