@@ -15,6 +15,7 @@ use sled_hardware_types::BaseboardId;
 use slog::{Logger, info, o};
 use tokio::fs::read;
 use tokio::select;
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -33,6 +34,7 @@ use sush_common::keys::{KeyError, KeyId, Verified};
 use sush_common::targets::{Cubbies, SledHealth, SledVersion, Target, UnknownCubby};
 use sush_common::version::LONG_VERSION;
 
+use crate::authz::{AtLeast, Authz, Owner, Write};
 use crate::error::JobError;
 use crate::executor::PathIsolation;
 use crate::gossip::ConnectedBaseboards;
@@ -45,6 +47,9 @@ use crate::state::{GossipNetwork, State, StateManager};
 
 /// Maximum amount of time we're willing to wait for job start or stop.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Maximum number of requests queued for the state manager.
+const MAX_QUEUED_REQUESTS: usize = 64;
 
 /// Maximum number of jobs in one page of history.
 const MAX_HISTORY_LIMIT: u32 = 1_000;
@@ -107,7 +112,7 @@ impl JobManager {
         shutdown: CancellationToken,
     ) -> Result<Self, JobError> {
         info!(log, "starting sush"; "version" => LONG_VERSION);
-        let (tx_req, rx_req) = mpsc::channel(16);
+        let (tx_req, rx_req) = mpsc::channel(MAX_QUEUED_REQUESTS);
         let requests = ReceiverStream::new(rx_req);
         let secret = Nonce::random();
         let boundary = Arc::new(BoundaryStore::new(&log, locker));
@@ -169,22 +174,53 @@ impl JobManager {
         rows
     }
 
-    async fn session_request(
-        &self,
-        authn: &KeyId,
-        request: SessionRequest,
-    ) -> Result<(), JobError> {
-        self.tx_req
-            .send(Request::session(authn.clone(), request))
-            .await
-            .map_err(|_| JobError::ChannelClosed)
+    fn send(&self, request: Request) -> Result<(), JobError> {
+        self.tx_req.try_send(request).map_err(|error| match error {
+            TrySendError::Full(_) => JobError::TooManyRequests,
+            TrySendError::Closed(_) => JobError::ChannelClosed,
+        })
     }
 
-    async fn job_request(&self, authn: &KeyId, request: JobRequest) -> Result<(), JobError> {
-        self.tx_req
-            .send(Request::job(authn.clone(), request))
-            .await
-            .map_err(|_| JobError::ChannelClosed)
+    /// Send a request about the session checked by `authz`.
+    fn session_request(
+        &self,
+        authz: &Authz<Owner, SessionId>,
+        request: impl FnOnce(SessionId) -> SessionRequest,
+    ) -> Result<(), JobError> {
+        let request = request(*authz.target());
+        self.send(Request::session(authz.actor().clone(), request))
+    }
+
+    /// Skip a job in the session checked by `authz`.
+    fn skip_request(
+        &self,
+        authz: &Authz<impl AtLeast<Write>, SessionId>,
+        job_id: JobId,
+    ) -> Result<(), JobError> {
+        let request = SessionRequest::Skip(*authz.target(), job_id);
+        self.send(Request::session(authz.actor().clone(), request))
+    }
+
+    /// Start a job in the session checked by `authz`.
+    fn job_start_request(
+        &self,
+        authz: &Authz<impl AtLeast<Write>, SessionId>,
+        job: SignedJob,
+        params: JobStartParams,
+        sleds: BTreeSet<BaseboardId>,
+        preimage: Option<SessionPreimage>,
+    ) -> Result<(), JobError> {
+        if job.payload().session_id() != *authz.target() {
+            return Err(JobError::NoWriteAccess);
+        }
+        let request = JobRequest::Start(job, params, sleds, preimage);
+        self.send(Request::job(authz.actor().clone(), request))
+    }
+
+    /// Stop the job checked by `authz`.
+    fn job_stop_request(&self, authz: &Authz<impl AtLeast<Write>, JobId>) -> Result<(), JobError> {
+        let request = JobRequest::Stop(*authz.target());
+        self.send(Request::job(authz.actor().clone(), request))
     }
 
     // Certificate management.
@@ -358,9 +394,8 @@ impl JobManager {
 
     pub async fn session_stop(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
         self.currency_check(session_id)?;
-        self.starter_check(authn, session_id)?;
-        self.session_request(authn, SessionRequest::Stop(session_id))
-            .await
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
+        self.session_request(&authz, SessionRequest::Stop)
     }
 
     /// The authoritative skip is in the state machine, which ignores
@@ -372,14 +407,13 @@ impl JobManager {
         job_id: JobId,
     ) -> Result<(), JobError> {
         self.currency_check(session_id)?;
-        self.write_check(authn, session_id)?;
+        let authz = Authz::write(self.state.borrow().history(), authn, session_id)?;
         if let Some(session) = self.session(authn)
             && session.next_job_id() != job_id
         {
             return Err(JobError::NotNextJob(job_id));
         }
-        self.session_request(authn, SessionRequest::Skip(session_id, job_id))
-            .await
+        self.skip_request(&authz, job_id)
     }
 
     /// A request naming a session other than the current one would be
@@ -394,49 +428,6 @@ impl JobManager {
         }
     }
 
-    /// Only the identity that started a session may stop it, skip or stop
-    /// its jobs, or grant and deny access to it. The authoritative check
-    /// is in the state machine; this one fails fast.
-    fn starter_check(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
-        match self.state.borrow().history().session_access(&session_id) {
-            None => Err(JobError::SessionNotFound(session_id)),
-            Some(access) if access.started_by() == authn => Ok(()),
-            Some(_) => Err(JobError::NotSessionStarter),
-        }
-    }
-
-    /// Don't act on a job we've never seen.
-    fn known_job_check(&self, job_id: &JobId) -> Result<(), JobError> {
-        if self.state.borrow().is_job_known(job_id) {
-            Ok(())
-        } else {
-            Err(JobError::JobNotFound(job_id.to_owned()))
-        }
-    }
-
-    /// Check that an identity has at least read-only access to a job.
-    fn read_check(&self, authn: &KeyId, job_id: &JobId) -> Result<Access, JobError> {
-        self.state
-            .borrow()
-            .history()
-            .job_access(job_id, authn)
-            .ok_or_else(|| JobError::JobNotFound(job_id.to_owned()))
-    }
-
-    /// Check that an identity has full read-write access to a session.
-    fn write_check(&self, authn: &KeyId, session_id: SessionId) -> Result<(), JobError> {
-        let access = self
-            .state
-            .borrow()
-            .history()
-            .session_access(&session_id)
-            .and_then(|access| access.access(authn));
-        match access {
-            Some(Access::ReadWrite) => Ok(()),
-            _ => Err(JobError::NoWriteAccess),
-        }
-    }
-
     pub async fn session_allow(
         &self,
         authn: &KeyId,
@@ -444,9 +435,10 @@ impl JobManager {
         key_id: KeyId,
         access: Access,
     ) -> Result<(), JobError> {
-        self.starter_check(authn, session_id)?;
-        self.session_request(authn, SessionRequest::Allow(session_id, key_id, access))
-            .await
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
+        self.session_request(&authz, |session_id| {
+            SessionRequest::Allow(session_id, key_id, access)
+        })
     }
 
     pub async fn session_deny(
@@ -455,9 +447,10 @@ impl JobManager {
         session_id: SessionId,
         key_id: KeyId,
     ) -> Result<(), JobError> {
-        self.starter_check(authn, session_id)?;
-        self.session_request(authn, SessionRequest::Deny(session_id, key_id))
-            .await
+        let authz = Authz::owner(self.state.borrow().history(), authn, session_id)?;
+        self.session_request(&authz, |session_id| {
+            SessionRequest::Deny(session_id, key_id)
+        })
     }
 
     // Job management.
@@ -495,7 +488,7 @@ impl JobManager {
             Some(details) => self.check_session_details(authn, session_id, details)?,
             None => SessionJob::Subsequent(session_id),
         };
-        let sleds = self.preflight(authn, &session, payload.target())?;
+        let (authz, sleds) = self.preflight(authn, &session, payload.target())?;
 
         // Submit the job for execution.
         let wait = params.wait.to_owned();
@@ -506,8 +499,7 @@ impl JobManager {
         let rank = session
             .preimage()
             .map(|preimage| (preimage.seq, session_id));
-        let request = JobRequest::Start(job, params, sleds.clone(), session.into_preimage());
-        self.job_request(authn, request).await?;
+        self.job_start_request(&authz, job, params, sleds.clone(), session.into_preimage())?;
         if let Some(rank) = rank {
             self.wait_for(|state| {
                 state.history().session_access(&session_id).is_some() || state.rank() > Some(rank)
@@ -530,7 +522,8 @@ impl JobManager {
             Some(details) => self.check_session_details(authn, session_id, details)?,
             None => SessionJob::Subsequent(session_id),
         };
-        self.preflight(authn, &session, target)
+        let (_authz, sleds) = self.preflight(authn, &session, target)?;
+        Ok(sleds)
     }
 
     fn preflight(
@@ -538,20 +531,10 @@ impl JobManager {
         authn: &KeyId,
         session: &SessionJob,
         target: &Target,
-    ) -> Result<BTreeSet<BaseboardId>, JobError> {
+    ) -> Result<(Authz<Write, SessionId>, BTreeSet<BaseboardId>), JobError> {
         self.session_check(session)?;
-        match session {
-            // The submitter of the first job will own the new session.
-            SessionJob::First(preimage)
-                if self
-                    .state
-                    .borrow()
-                    .history()
-                    .session_access(&preimage.session_id())
-                    .is_none() => {}
-            _ => self.write_check(authn, session.session_id())?,
-        }
-        self.reachable_targets(target)
+        let authz = Authz::submit(self.state.borrow().history(), authn, session)?;
+        Ok((authz, self.reachable_targets(target)?))
     }
 
     /// Return the sleds in `target` that match either this sled or any of
@@ -574,21 +557,13 @@ impl JobManager {
         job_id: &JobId,
         JobStopParams { wait, .. }: JobStopParams,
     ) -> Result<(), JobError> {
-        self.known_job_check(job_id)?;
-        let session_id = self
-            .state
-            .borrow()
-            .history()
-            .job_session(job_id)
-            .ok_or_else(|| JobError::JobNotFound(job_id.to_owned()))?;
-        self.write_check(authn, session_id)?;
-        self.job_request(authn, JobRequest::Stop(job_id.to_owned()))
-            .await?;
+        let authz = Authz::write_job(&self.state.borrow(), authn, job_id)?;
+        self.job_stop_request(&authz)?;
         let sleds = self
             .state
             .borrow()
             .get_job_status(job_id)
-            .map(|statuses| statuses.keys().cloned().collect())
+            .map(|status| status.keys().cloned().collect())
             .unwrap_or_default();
         self.wait_for_job(job_id, wait, sleds).await
     }
@@ -598,20 +573,20 @@ impl JobManager {
         authn: &KeyId,
         job_id: &JobId,
     ) -> Result<JobStatusMap, JobError> {
-        self.read_check(authn, job_id)?;
-        if let Some(status) = self.state.borrow().get_job_status(job_id) {
-            Ok(status.to_owned())
-        } else {
-            Err(JobError::JobNotFound(job_id.to_owned()))
-        }
+        let state = self.state.borrow();
+        let (_authz, _access) = Authz::read(state.history(), authn, job_id)?;
+        state
+            .get_job_status(job_id)
+            .cloned()
+            .ok_or_else(|| JobError::JobNotFound(*job_id))
     }
 
     pub async fn job_record(&self, authn: &KeyId, job_id: &JobId) -> Result<JobRecord, JobError> {
-        self.read_check(authn, job_id)?;
         let state = self.state.borrow();
+        let (_authz, _access) = Authz::read(state.history(), authn, job_id)?;
         let status = state
             .get_job_status(job_id)
-            .ok_or_else(|| JobError::JobNotFound(job_id.to_owned()))?;
+            .ok_or_else(|| JobError::JobNotFound(*job_id))?;
         Ok(JobRecord {
             request: state
                 .get_job_request(job_id)
@@ -629,14 +604,13 @@ impl JobManager {
         stream: JobOutputStream,
         range: Option<Range>,
     ) -> Result<JobOutputFileStream, JobError> {
-        self.read_check(authn, job_id)?;
+        let (_authz, _access) = Authz::read(self.state.borrow().history(), authn, job_id)?;
         if self.own_baseboard() == target
             && self
                 .state
                 .borrow()
                 .get_job_status(job_id)
-                .map(|m| m.contains_key(target))
-                .unwrap_or(false)
+                .is_some_and(|status| status.contains_key(target))
         {
             info!(
                 self.log, "job output read";
@@ -654,7 +628,7 @@ impl JobManager {
         job_id: &JobId,
         target: &BaseboardId,
     ) -> Result<(SocketSender, Access), JobError> {
-        let access = self.read_check(authn, job_id)?;
+        let (_authz, access) = Authz::read(self.state.borrow().history(), authn, job_id)?;
         if self.own_baseboard() == target
             && let Some(attachment) = self.state.borrow().get_attachment(job_id)
         {
@@ -662,7 +636,7 @@ impl JobManager {
                 self.log, "job attach";
                 "job_id" => %job_id, "access" => ?access, "actor" => %authn,
             );
-            Ok((attachment.to_owned(), access))
+            Ok((attachment, access))
         } else {
             Err(JobError::JobNotFound(job_id.to_owned()))
         }

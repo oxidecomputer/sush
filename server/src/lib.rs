@@ -10,6 +10,7 @@ extern crate function_name;
 #[cfg(all(feature = "embedded", feature = "test-support"))]
 compile_error!("`test-support` must not be enabled for an embedded server");
 
+pub mod authz;
 pub mod certs;
 #[cfg(target_os = "illumos")]
 pub mod contract;

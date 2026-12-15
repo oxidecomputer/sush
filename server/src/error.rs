@@ -75,8 +75,8 @@ pub enum JobError {
     NoSession,
     #[error("Job `{0}` is not the session's next job")]
     NotNextJob(JobId),
-    #[error("Only the session starter may manage the session")]
-    NotSessionStarter,
+    #[error("Only the session owner may manage the session")]
+    NotSessionOwner,
     #[error("Requested operation requires read-write session access")]
     NoWriteAccess,
     #[error("Session `{0}` is no longer current, try `session attach` or `session start`")]
@@ -103,6 +103,8 @@ pub enum JobError {
     Timeout,
     #[error("Too many simultaneous output requests ({0})")]
     TooManyOutputRequests(usize),
+    #[error("Too many requests are pending, try again")]
+    TooManyRequests,
     #[error("Which sled is in cubby {0} has not yet been reported")]
     UnknownCubby(u8),
     #[error("Unable to wait for job end")]
@@ -189,7 +191,8 @@ impl From<JobError> for HttpError {
                 ClientErrorStatusCode::TOO_MANY_REQUESTS,
                 error.to_string(),
             ),
-            NoWriteAccess | NotSessionStarter => {
+            TooManyRequests => HttpError::for_unavail(None, message),
+            NoWriteAccess | NotSessionOwner => {
                 HttpError::for_client_error(None, ClientErrorStatusCode::FORBIDDEN, message)
             }
             IdentityNotFound(_) | JobNotFound(_) | OutputFileMissing(_) | SessionNotFound(_) => {

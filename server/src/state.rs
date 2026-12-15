@@ -24,14 +24,16 @@ use x509_cert::Certificate;
 
 use sush_api::JobStartParams;
 use sush_common::jobs::{
-    Access, JobId, JobStatus, JobStatusMap, LastJob, ProcessError, Session, SessionId,
-    SessionPreimage, SessionSeq, SkipReason, VerifiedJob,
+    JobId, JobStatus, JobStatusMap, LastJob, ProcessError, Session, SessionId, SessionPreimage,
+    SessionSeq, SkipReason, VerifiedJob,
 };
 use sush_common::keys::{KeyError, KeyId};
 use sush_common::targets::Cubbies;
 use sush_common::version::VersionInfo;
 
+use crate::authz::{AtLeast, Authz, Write};
 use crate::certs::Certificates;
+use crate::error::JobError;
 use crate::executor::{Executor, PathIsolation};
 use crate::gossip::Seed;
 use crate::history::JobHistory;
@@ -552,56 +554,56 @@ impl State {
                 if let Active { session, .. } = &self.session
                     && session.session_id() == *session_id
                 {
-                    if !self.history.is_starter(session_id, actor) {
-                        warn!(
-                            log, "ignoring session stop from non-starter";
-                            "session_id" => %session_id, "actor" => %actor,
-                        );
-                    } else {
+                    if let Ok(_authz) = Authz::owner(&self.history, actor, *session_id) {
                         info!(
                             log, "session stopped";
                             "session_id" => %session_id, "actor" => %actor,
                         );
                         outputs.extend(self.end_session_jobs(now));
                         self.session = Inactive;
+                    } else {
+                        warn!(
+                            log, "ignoring session stop from non-owner";
+                            "session_id" => %session_id, "actor" => %actor,
+                        );
                     }
                 }
             }
             SessionRequest::Allow(session_id, key_id, access) => {
-                match self.history.session_access_mut(session_id) {
-                    Some(session_access) if session_access.started_by() == actor => {
-                        session_access.allow(key_id, *access);
+                match Authz::owner(&self.history, actor, *session_id) {
+                    Ok(authz) => {
+                        self.history.allow(&authz, key_id, *access);
                         info!(
                             log, "access allowed";
                             "session_id" => %session_id, "key_id" => %key_id,
                             "access" => ?access, "actor" => %actor,
                         );
                     }
-                    Some(_) => warn!(
-                        log, "ignoring grant from non-starter";
+                    Err(JobError::SessionNotFound(_)) => info!(
+                        log, "ignoring grant for unknown session";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
-                    None => info!(
-                        log, "ignoring grant for unknown session";
+                    Err(_) => warn!(
+                        log, "ignoring grant from non-owner";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
                 }
             }
             SessionRequest::Deny(session_id, key_id) => {
-                match self.history.session_access_mut(session_id) {
-                    Some(session_access) if session_access.started_by() == actor => {
-                        session_access.deny(key_id);
+                match Authz::owner(&self.history, actor, *session_id) {
+                    Ok(authz) => {
+                        self.history.deny(&authz, key_id);
                         info!(
                             log, "access denied";
                             "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                         );
                     }
-                    Some(_) => warn!(
-                        log, "ignoring denial from non-starter";
+                    Err(JobError::SessionNotFound(_)) => info!(
+                        log, "ignoring denial for unknown session";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
-                    None => info!(
-                        log, "ignoring denial for unknown session";
+                    Err(_) => warn!(
+                        log, "ignoring denial from non-owner";
                         "session_id" => %session_id, "key_id" => %key_id, "actor" => %actor,
                     ),
                 }
@@ -613,23 +615,20 @@ impl State {
                     _ => None,
                 } && session.session_id() == *session_id
                 {
-                    if self
-                        .history
-                        .session_access(session_id)
-                        .and_then(|access| access.access(actor))
-                        != Some(Access::ReadWrite)
-                    {
+                    let Ok(authz) = Authz::write(&self.history, actor, *session_id) else {
                         warn!(
                             log, "ignoring job skip without write access";
                             "job_id" => %job_id, "actor" => %actor,
                         );
-                    } else if session.skip_job(*job_id) {
+                        return outputs;
+                    };
+                    if session.skip_job(*job_id) {
                         info!(
                             log, "job skipped";
                             "job_id" => %job_id, "actor" => %actor,
                         );
-                        self.history.set_skipped(job_id, *session_id);
-                        self.cancel_job(now, job_id, actor, replayed);
+                        self.history.set_skipped(&authz, job_id);
+                        self.cancel_job(now, &authz, job_id, replayed);
                         outputs.extend(self.release_ready_jobs(log, now, network));
                     } else {
                         info!(
@@ -736,11 +735,7 @@ impl State {
             JobRequest::Start(signed, params, sleds, preimage) => {
                 // Verify the job signature.
                 let job = match self.certs.verify(signed) {
-                    Ok(job) => {
-                        self.history
-                            .set_job_request(&job, self.session.queued_jobs());
-                        job
-                    }
+                    Ok(job) => job,
                     Err(error) => {
                         warn!(
                             log, "refusing unverified job";
@@ -765,13 +760,7 @@ impl State {
                     .session()
                     .is_some_and(|s| s.session_id() == session_id)
                 {
-                    // Check access.
-                    if self
-                        .history
-                        .session_access(&session_id)
-                        .and_then(|access| access.access(actor))
-                        != Some(Access::ReadWrite)
-                    {
+                    let Ok(authz) = Authz::write(&self.history, actor, session_id) else {
                         warn!(
                             log, "ignoring job start without write access";
                             "job_id" => %signed.job_id(),
@@ -779,16 +768,26 @@ impl State {
                             "actor" => %actor,
                         );
                         return outputs;
-                    }
+                    };
+                    self.history
+                        .set_job_request(&authz, &job, self.session.queued_jobs());
                     let queued = QueuedJob {
                         job,
                         params: params.clone(),
                         sleds: sleds.clone(),
                         replayed: !live,
                     };
-                    self.enqueue_job(log, now, queued, actor);
+                    self.enqueue_job(log, now, &authz, queued);
                     outputs.extend(self.release_ready_jobs(log, now, network));
                 } else {
+                    // Only extend history if we have write access. But we emit
+                    // a `Skipped` event regardless, so as not to keep a client
+                    // waiting until timeout.
+                    if let Ok(authz) = Authz::write(&self.history, actor, session_id) {
+                        self.history
+                            .set_job_request(&authz, &job, self.session.queued_jobs());
+                    }
+
                     let job_id = *signed.job_id();
                     warn!(
                         log, "skipping job for inactive session";
@@ -808,20 +807,23 @@ impl State {
                 }
             }
             JobRequest::Stop(job_id) => {
-                if self.history.job_access(job_id, actor) != Some(Access::ReadWrite) {
-                    warn!(
-                        log, "ignoring job stop without write access";
-                        "job_id" => %job_id, "actor" => %actor,
-                    );
-                    return outputs;
-                }
-                if !self.is_job_known(job_id) {
-                    info!(log, "ignoring stop for an unknown job"; "job_id" => %job_id);
-                    return outputs;
-                }
+                let authz = match Authz::write_job(self, actor, job_id) {
+                    Ok(authz) => authz,
+                    Err(JobError::JobNotFound(_)) => {
+                        info!(log, "ignoring stop for an unknown job"; "job_id" => %job_id);
+                        return outputs;
+                    }
+                    Err(_) => {
+                        warn!(
+                            log, "ignoring job stop without write access";
+                            "job_id" => %job_id, "actor" => %actor,
+                        );
+                        return outputs;
+                    }
+                };
                 outputs.push(Output::Stop(*job_id));
                 let replayed = !self.is_live(incoming_version);
-                self.cancel_job(now, job_id, actor, replayed);
+                self.cancel_job(now, &authz, job_id, replayed);
             }
         }
         outputs
@@ -988,7 +990,13 @@ impl State {
         outputs
     }
 
-    fn enqueue_job(&mut self, log: &Logger, now: DateTime<Utc>, queued: QueuedJob, actor: &KeyId) {
+    fn enqueue_job(
+        &mut self,
+        log: &Logger,
+        now: DateTime<Utc>,
+        authz: &Authz<impl AtLeast<Write>, SessionId>,
+        queued: QueuedJob,
+    ) {
         let SessionState::Active { queued_jobs, .. } = &mut self.session else {
             return;
         };
@@ -1023,7 +1031,7 @@ impl State {
                     JobStatus::Queued {
                         job_id,
                         time_queued: now,
-                        actor: actor.clone(),
+                        actor: authz.actor().clone(),
                     },
                     None,
                     Some(queued_jobs),
@@ -1032,7 +1040,14 @@ impl State {
         }
     }
 
-    fn cancel_job(&mut self, now: DateTime<Utc>, job_id: &JobId, actor: &KeyId, replayed: bool) {
+    /// Cancel an authorized job.
+    fn cancel_job<T>(
+        &mut self,
+        now: DateTime<Utc>,
+        authz: &Authz<impl AtLeast<Write>, T>,
+        job_id: &JobId,
+        replayed: bool,
+    ) {
         let SessionState::Active { queued_jobs, .. } = &mut self.session else {
             return;
         };
@@ -1049,7 +1064,7 @@ impl State {
                     None | Some(JobStatus::Queued { .. }) => Some(JobStatus::Cancelled {
                         job_id: *job_id,
                         time_cancelled: now,
-                        actor: actor.clone(),
+                        actor: authz.actor().clone(),
                     }),
                     _ => None,
                 },
@@ -1983,25 +1998,25 @@ mod test {
 
     /// When another identity's job carries the preimage of a session
     /// that has already begun, the identity whose job began it remains
-    /// the starter.
+    /// the owner.
     #[tokio::test]
     async fn repeated_preimage_keeps_first_actor() {
         let (mut root, mut sim, preimage, mut session) = sim_with_session().await;
         let session_id = session.session_id();
-        let starter = root.key_id().clone();
+        let owner = root.key_id().clone();
         let resubmitter = self::root().key_id().clone();
 
         let first = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
         session.job_started(first.clone());
         sim.request(Request::job(
-            starter.clone(),
+            owner.clone(),
             start_first(first, preimage.clone()),
         ));
         let second = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
         sim.request(Request::job(resubmitter, start_first(second, preimage)));
         assert_eq!(
             sim.state.session.session().and_then(Session::started_by),
-            Some(&starter)
+            Some(&owner)
         );
     }
 
@@ -2156,9 +2171,9 @@ mod test {
         ));
     }
 
-    /// Only the session starter may stop a job.
+    /// A job stop from an identity without write access is ignored.
     #[tokio::test]
-    async fn stop_from_non_starter_is_ignored() {
+    async fn stop_without_write_access_is_ignored() {
         let (mut root, mut sim, preimage, session) = sim_with_session().await;
         let actor = root.key_id().clone();
         let job_id = session.next_job_id();
@@ -2174,6 +2189,36 @@ mod test {
                 .and_then(|status| status.get(&baseboard())),
             Some(JobStatus::Cancelled { .. })
         ));
+    }
+
+    /// A job for an ended session is skipped, and its request is
+    /// recorded only for an identity with write access.
+    #[tokio::test]
+    async fn ended_session_authz() {
+        let (mut root, mut sim, preimage, session) = sim_with_session().await;
+        let owner = root.key_id().clone();
+        let guest = self::root().key_id().clone();
+        let session_id = session.session_id();
+        let first = signed_job(&mut root, session.next_job_id(), session_id, "true").await;
+        sim.request(Request::job(owner.clone(), start_first(first, preimage)));
+        sim.request(Request::session(
+            owner.clone(),
+            SessionRequest::Stop(session_id),
+        ));
+
+        for (actor, recorded) in [(guest, false), (owner, true)] {
+            let job_id = JobId::random();
+            let signed = signed_job(&mut root, job_id, session_id, "true").await;
+            let outputs = sim.request(Request::job(actor, start(signed)));
+            assert!(outputs.iter().any(|o| matches!(
+                o,
+                Output::Gossip(Message::Event(
+                    _,
+                    Event::Job(JobEvent::Skipped(id, _, SkipReason::SessionEnded)),
+                )) if *id == job_id
+            )));
+            assert_eq!(sim.state.get_job_request(&job_id).is_some(), recorded);
+        }
     }
 
     /// Sessions must not be resumed across networks.
