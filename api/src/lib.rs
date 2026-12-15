@@ -28,7 +28,8 @@ use sush_common::jobs::{
     SessionClientNonce, SessionId, SessionSeq, SessionServerNonce, SessionSignerNonce, SessionView,
     SignedJob, job_status_to_json_map,
 };
-use sush_common::keys::{KeyId, SshPublicKey};
+use sush_common::keys::KeyId;
+use sush_common::ssh_keys::SshPublicKey;
 use sush_common::targets::SledVersion;
 use sush_common::version::VersionInfo;
 

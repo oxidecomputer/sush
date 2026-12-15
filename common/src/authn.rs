@@ -41,9 +41,10 @@ use thiserror::Error;
 use crate::codephrase_newtype;
 use crate::codephrases::InvalidCodephrase;
 use crate::keys::{
-    EccR, EccS, EncodedSignature, KeyError, KeyId, Signed, SshPublicKey, ToBeSigned,
+    Ecc256R, Ecc256S, EncodedSignature, KeyError, KeyId, Signed, SignedWithSsh, ToBeSigned,
     ToBeSignedFields, Verified,
 };
+use crate::ssh_keys::{EncodedSshSignature, SshPublicKey};
 
 /// The name of our custom HTTP authentication scheme.
 pub const AUTHN_SCHEME: &str = "Sush";
@@ -139,11 +140,9 @@ impl RequestKey {
             signature: Some(RequestSignature {
                 nonce,
                 seq: request.seq,
-                signature: EncodedSignature {
-                    r: EccR::from_be_bytes(*signature.r_bytes()),
-                    s: EccS::from_be_bytes(*signature.s_bytes()),
-                    flags: 0,
-                    counter: 0,
+                signature: EncodedSignature::Ed25519 {
+                    r: Ecc256R::from_be_bytes(*signature.r_bytes()),
+                    s: Ecc256S::from_be_bytes(*signature.s_bytes()),
                 },
             }),
         }
@@ -167,7 +166,9 @@ impl RequestVerifier {
         if request.seq != proof.seq {
             return Err(AuthnError::InvalidSignature);
         }
-        let EncodedSignature { r, s, .. } = &proof.signature;
+        let EncodedSignature::Ed25519 { r, s } = &proof.signature else {
+            return Err(AuthnError::InvalidSignature);
+        };
         let signature = Ed25519Signature::from_components(r.to_be_bytes(), s.to_be_bytes());
 
         let key =
@@ -264,10 +265,11 @@ impl fmt::Display for BoundCredentials {
         if let Some(RequestSignature {
             nonce,
             seq,
-            signature: EncodedSignature { r, s, .. },
+            signature,
         }) = signature
         {
-            write!(f, ", nonce={nonce}, seq={seq}, r={r}, s={s}")?;
+            let signature = signature.format_auth_params();
+            write!(f, ", nonce={nonce}, seq={seq}, {signature}")?;
         }
         Ok(())
     }
@@ -279,16 +281,11 @@ impl FromStr for BoundCredentials {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let mut params = AuthnParams::from_str(s)?;
         let key_id = params.parse("key-id")?;
-        let signature = if ["nonce", "seq", "r", "s"].iter().any(|p| params.has(p)) {
+        let signature = if ["nonce", "seq", "alg"].iter().any(|p| params.has(p)) {
             Some(RequestSignature {
                 nonce: params.parse("nonce")?,
                 seq: params.parse("seq")?,
-                signature: EncodedSignature {
-                    r: params.parse("r")?,
-                    s: params.parse("s")?,
-                    flags: 0,
-                    counter: 0,
-                },
+                signature: EncodedSignature::from_auth_params(&mut params)?,
             })
         } else {
             None
@@ -430,13 +427,13 @@ pub struct Credentials {
 
     /// Signature over `nonce`, `cnonce`, and `epk` by the private key
     /// of the purported identity.
-    pub signature: EncodedSignature,
+    pub signature: EncodedSshSignature,
 }
 
 impl Credentials {
     /// The client must verify its own response before sending it
     /// to the server.
-    pub fn new(verified: Verified<ChallengeResponse>) -> Self {
+    pub fn new(verified: Verified<ChallengeResponse, SignedWithSsh>) -> Self {
         let signature = verified.signature().to_owned();
         let key_id = verified.key_id().to_owned();
         let ChallengeResponse { nonce, cnonce, epk } = verified.into_payload();
@@ -451,7 +448,7 @@ impl Credentials {
 
     /// The server will parse the client's credentials and then use this
     /// method to begin verification.
-    pub fn into_challenge_response(self) -> Signed<ChallengeResponse> {
+    pub fn into_challenge_response(self) -> Signed<ChallengeResponse, SignedWithSsh> {
         let Self {
             nonce,
             cnonce,
@@ -470,19 +467,12 @@ impl fmt::Display for Credentials {
             cnonce,
             key_id,
             epk,
-            signature:
-                EncodedSignature {
-                    r,
-                    s,
-                    flags,
-                    counter,
-                },
+            signature,
         } = self;
+        let sig = signature.format_auth_params();
         write!(
             f,
-            "{AUTHN_SCHEME} \
-             nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, \
-             r={r}, s={s}, flags={flags}, counter={counter}",
+            "{AUTHN_SCHEME} nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, {sig}"
         )
     }
 }
@@ -498,12 +488,7 @@ impl FromStr for Credentials {
             cnonce: params.parse("cnonce")?,
             key_id: params.parse("key-id")?,
             epk: params.parse("epk")?,
-            signature: EncodedSignature {
-                r: params.parse("r")?,
-                s: params.parse("s")?,
-                flags: params.parse("flags")?,
-                counter: params.parse("counter")?,
-            },
+            signature: EncodedSshSignature::from_auth_params(&mut params)?,
         };
         params.finished()?;
         Ok(creds)
@@ -522,7 +507,7 @@ pub struct Identity {
 impl Identity {
     pub fn new(
         public_key: SshPublicKey,
-        response: Verified<ChallengeResponse>,
+        response: Verified<ChallengeResponse, SignedWithSsh>,
         time_authenticated: DateTime<Utc>,
     ) -> Result<Self, KeyError> {
         let key_id = public_key.key_id()?;
@@ -541,7 +526,7 @@ impl Identity {
 
 /// Helper for parsing `WWW-Authenticate` and `Authorization` headers
 /// comprised of a scheme and parameter name/value pairs.
-struct AuthnParams(HashMap<String, String>);
+pub(crate) struct AuthnParams(HashMap<String, String>);
 
 impl AuthnParams {
     /// Consume and cast one parameter.
@@ -553,7 +538,7 @@ impl AuthnParams {
     }
 
     /// Consume and parse one parameter.
-    fn parse<T: FromStr>(&mut self, param: &'static str) -> Result<T, AuthnError> {
+    pub(crate) fn parse<T: FromStr>(&mut self, param: &'static str) -> Result<T, AuthnError> {
         self.get::<String>(param)?
             .parse()
             .map_err(|_| AuthnError::InvalidParam)
@@ -631,14 +616,9 @@ pub enum AuthnError {
 mod test {
     use std::env;
     use std::fs::{read_to_string, write};
-    use std::time::Duration;
-
-    use x509_cert::name::Name;
-    use x509_cert::time::Validity;
-
-    use crate::keys::{EphemeralKey, KeyType, Signer as _};
 
     use super::*;
+    use crate::ssh_keys::SshEphemeralSigner;
 
     /// The client signs a `ChallengeResponse` and the server rebuilds it
     /// to verify the signature. The client and server must therefore
@@ -684,13 +664,9 @@ mod test {
 
     #[tokio::test]
     async fn challenge_response() {
-        let name = "CN=Ephemeral Authenticator,O=Oxide Computer Company,C=US"
-            .parse::<Name>()
-            .unwrap();
-        let validity = Validity::from_now(Duration::from_secs(60)).unwrap();
-        let mut signer = EphemeralKey::new_root(KeyType::Ed25519, name, validity).unwrap();
+        let signer = SshEphemeralSigner::new();
         for _ in 0..10 {
-            let key_id = signer.key_id().clone();
+            let key_id = signer.key_id().unwrap();
             let nonce = Nonce::random();
             let challenge = Challenge::new(nonce.clone());
             let www_authenticate = challenge.to_string();
@@ -703,25 +679,24 @@ mod test {
             let cnonce = response.cnonce.clone();
             let tbs = response.to_be_signed();
             assert_eq!(tbs.len(), 32);
-            let signed = signer.sign(tbs.clone()).await.unwrap();
+            let signed = signer.sign(tbs.clone()).unwrap();
             let signature = signed.signature().clone();
-            let verified = signed.verify_with_cert(signer.cert()).unwrap();
+            let verified = signed
+                .verify_with_ssh_public_key(&signer.public_key())
+                .unwrap();
             assert_eq!(verified.key_id(), &key_id);
             assert_eq!(verified.into_payload(), tbs);
 
-            let signed = signer.sign(response).await.unwrap();
-            let verified = signed.verify_with_cert(signer.cert()).unwrap();
+            let signed = signer.sign(response).unwrap();
+            let verified = signed
+                .verify_with_ssh_public_key(&signer.public_key())
+                .unwrap();
             let credentials = Credentials::new(verified);
-            let EncodedSignature {
-                r,
-                s,
-                flags,
-                counter,
-            } = &signature;
             assert_eq!(
                 credentials.to_string(),
                 format!(
-                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, r={r}, s={s}, flags={flags}, counter={counter}"
+                    "Sush nonce={nonce}, cnonce={cnonce}, key-id={key_id}, epk={epk}, {}",
+                    signature.format_auth_params(),
                 )
             );
             assert_eq!(
@@ -866,21 +841,21 @@ mod test {
         let epk = RequestKey::new().verifier();
         assert!(matches!(
             Credentials::from_str(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk=plugh,r=burger,s=burst,flags=0,counter=0"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk=plugh,alg=sk-ed25519,r=burger,s=burst,flags=0,counter=0"
             )
             .unwrap_err(),
             AuthnError::InvalidParam
         ));
         assert!(matches!(
             Credentials::from_str(&format!(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},r=burger,s=burst,flags=0,counter=foo"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},alg=sk-ed25519,r=burger,s=burst,flags=0,counter=foo"
             ))
             .unwrap_err(),
             AuthnError::InvalidParam
         ));
         assert!(matches!(
             Credentials::from_str(&format!(
-                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},r=burger,s=burst,flags=0,counter=0,foo=bar"
+                "Sush nonce=abandon,cnonce=ability,key-id=able,epk={epk},alg=sk-ed25519,r=burger,s=burst,flags=0,counter=0,foo=bar"
             ))
             .unwrap_err(),
             AuthnError::TooManyParams

@@ -6,12 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::fs::read;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use dropshot::{ConfigDropshot, ServerBuilder};
+use dropshot::ServerBuilder;
 use function_name::named;
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -44,20 +43,18 @@ use sush_common::interactive::{InteractiveJobControl, InteractiveJobMessage};
 use sush_common::jobs::{
     Access, JobLimits, JobOutputState, JobOutputStream, JobStatus, JsonJobStatusMap, Session,
 };
+use sush_common::ssh_keys::SshEphemeralSigner;
 use sush_common::targets::Cubbies;
 use sush_proxy::{ProxyServer, Targets, platform_tls};
 use sush_server::{ApiServer, JobError};
 
 use crate::test_utils::{
-    SignJobRequest as _, authz, ephemeral_test_root, http_session_ceremony, manager_and_test_root,
-    requester, test_baseboard_id, test_logger, test_pki, vouched_proxy_pems,
+    SignJobRequest as _, authz, dropshot_config, http_session_ceremony, manager_and_test_root,
+    test_baseboard_id, test_logger, test_pki, vouched_proxy_pems,
 };
+use sush_common::keys::KeyId;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-fn local_addr() -> SocketAddr {
-    "127.0.0.1:0".parse().unwrap()
-}
 
 #[named]
 #[test]
@@ -67,10 +64,7 @@ async fn client_server() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -84,7 +78,7 @@ async fn client_server() {
         panic!("expected error response")
     };
     assert_eq!(nameless.status(), 400, "expected 400 Bad Request");
-    signer.set_claim(requester(&root));
+    signer.set_claim(KeyId::random());
     let ClientError::ErrorResponse(login) = client.iam().body(None).send().await.unwrap_err()
     else {
         panic!("expected error response")
@@ -174,16 +168,14 @@ async fn v1_status_maps() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
     let addr = server.local_addr();
+    let login = KeyId::random();
     let signer = AuthzSigner::default();
-    signer.set_claim(requester(&root));
+    signer.set_claim(login.clone());
     let client = Client::new(&format!("http://{addr}"), signer);
 
     let (session_id, details) = http_session_ceremony(&client, 1).await;
@@ -213,7 +205,7 @@ async fn v1_status_maps() {
         .await
         .expect("can't start job");
 
-    let claim = BoundCredentials::claim(requester(&root)).to_string();
+    let claim = BoundCredentials::claim(login).to_string();
     let v1 = async |path: &str| {
         reqwest::Client::new()
             .get(format!("http://{addr}{path}"))
@@ -247,19 +239,17 @@ async fn v1_status_maps() {
 #[test]
 async fn old_client_session_start_is_refused() {
     let log = test_logger(function_name!());
-    let (mgr, root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
+    let (mgr, _root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
     let addr = server.local_addr();
+    let login = KeyId::random();
     let signer = AuthzSigner::default();
-    signer.set_claim(requester(&root));
+    signer.set_claim(login.clone());
     let client = Client::new(&format!("http://{addr}"), signer);
     let (session_id, details) = http_session_ceremony(&client, 1).await;
     let body = v1::SessionStartBody {
@@ -268,7 +258,7 @@ async fn old_client_session_start_is_refused() {
         seq: details.seq,
     };
 
-    let claim = BoundCredentials::claim(requester(&root)).to_string();
+    let claim = BoundCredentials::claim(login).to_string();
     for version in [VERSION_INITIAL, VERSION_SESSION_ACCESS] {
         let response = reqwest::Client::new()
             .post(format!("http://{addr}/sessions/{session_id}/start"))
@@ -294,12 +284,10 @@ async fn client_proxy_server() {
     // Spin up a full server.
     let log = test_logger(function_name!());
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
+    let login = SshEphemeralSigner::new();
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -312,7 +300,7 @@ async fn client_proxy_server() {
     let shutdown_proxy = CancellationToken::new();
     let proxy = ProxyServer::start(
         &log,
-        local_addr(),
+        "127.0.0.1:0".parse().unwrap(),
         None,
         targets,
         None,
@@ -331,7 +319,7 @@ async fn client_proxy_server() {
         panic!("expected error response")
     };
     assert_eq!(unauthz.status(), 401, "expected 401 Unauthorized");
-    let (identity, credentials) = authz(&client, unauthz, &mut root).await;
+    let (identity, credentials) = authz(&client, unauthz, &login).await;
     signer.set(Some(credentials));
     let iam = client
         .iam()
@@ -344,7 +332,7 @@ async fn client_proxy_server() {
 
     // Claiming a key is not a login at the proxy.
     let claim = AuthzSigner::default();
-    claim.set_claim(requester(&root));
+    claim.set_claim(login.key_id().unwrap());
     let claimant = Client::new(&format!("http://{proxy_addr}"), claim);
     let ClientError::ErrorResponse(claimed) = claimant.session().send().await.unwrap_err() else {
         panic!("expected error response")
@@ -354,7 +342,7 @@ async fn client_proxy_server() {
     // A second `Authorization` header could smuggle an unchecked claim
     // past the proxy, so a request may carry only one.
     let signed = signer.get().unwrap().sign("GET", "/sessions");
-    let smuggled = BoundCredentials::claim(requester(&ephemeral_test_root())).to_string();
+    let smuggled = BoundCredentials::claim(KeyId::random()).to_string();
     let response = reqwest::Client::new()
         .get(format!("http://{proxy_addr}/sessions"))
         .header("authorization", signed)
@@ -536,10 +524,7 @@ async fn interactive_job() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -547,7 +532,7 @@ async fn interactive_job() {
     // Connect to the server.
     let addr = server.local_addr();
     let signer = AuthzSigner::default();
-    signer.set_claim(requester(&root));
+    signer.set_claim(KeyId::random());
     let client = Client::new(&format!("http://{addr}"), signer.clone());
 
     // Start a session and run an interactive job.
@@ -645,8 +630,7 @@ async fn interactive_job() {
     assert_eq!(next_data_message(&mut stream2).await, &again);
 
     // A guest key, on its own client, cannot attach until granted.
-    let guest_key = ephemeral_test_root();
-    let guest = requester(&guest_key);
+    let guest = KeyId::random();
     let guest_signer = AuthzSigner::default();
     guest_signer.set_claim(guest.clone());
     let guest_client = Client::new(&format!("http://{addr}"), guest_signer.clone());
@@ -815,10 +799,7 @@ async fn streaming_job() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -826,7 +807,7 @@ async fn streaming_job() {
     // Connect to the server.
     let addr = server.local_addr();
     let signer = AuthzSigner::default();
-    signer.set_claim(requester(&root));
+    signer.set_claim(KeyId::random());
     let client = Client::new(&format!("http://{addr}"), signer.clone());
 
     // Start a streaming job too big for its pipe, so it blocks until we attach.
@@ -949,10 +930,7 @@ async fn streaming_job_linger() {
     let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log)
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -960,7 +938,7 @@ async fn streaming_job_linger() {
     // Connect to the server.
     let addr = server.local_addr();
     let signer = AuthzSigner::default();
-    signer.set_claim(requester(&root));
+    signer.set_claim(KeyId::random());
     let client = Client::new(&format!("http://{addr}"), signer.clone());
 
     // Run a streaming job small enough to finish before anyone attaches.
@@ -1069,13 +1047,11 @@ async fn streaming_job_linger() {
 async fn client_tunnels_through_nexus() {
     // The rack side: a sush server behind the platform-TLS proxy.
     let log = test_logger(function_name!());
-    let (mgr, mut root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
+    let (mgr, _root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
+    let login = SshEphemeralSigner::new();
     let api = api_description::<ApiServer>().unwrap();
     let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-        .config(ConfigDropshot {
-            bind_address: local_addr(),
-            ..Default::default()
-        })
+        .config(dropshot_config())
         .version_policy(version_policy())
         .start()
         .expect("failed to start server");
@@ -1087,7 +1063,7 @@ async fn client_tunnels_through_nexus() {
     let shutdown_proxy = CancellationToken::new();
     let proxy = ProxyServer::start(
         &log,
-        local_addr(),
+        "127.0.0.1:0".parse().unwrap(),
         Some(tls),
         targets,
         None,
@@ -1146,7 +1122,7 @@ async fn client_tunnels_through_nexus() {
         panic!("expected error response")
     };
     assert_eq!(unauthz.status(), 401, "expected 401 Unauthorized");
-    let (identity, credentials) = authz(&client, unauthz, &mut root).await;
+    let (identity, credentials) = authz(&client, unauthz, &login).await;
     signer.set(Some(credentials));
     let iam = client
         .iam()
@@ -1174,7 +1150,7 @@ async fn client_tunnels_through_nexus() {
     else {
         panic!("expected error response")
     };
-    let (identity, credentials) = authz(&client, unauthz, &mut root).await;
+    let (identity, credentials) = authz(&client, unauthz, &login).await;
     signer.set(Some(credentials));
     let iam = client
         .iam()

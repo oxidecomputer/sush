@@ -186,7 +186,7 @@ progenitor::generate_api!(
         JobWait = sush_api::JobWait,
         KeyId = sush_common::keys::KeyId,
         Signature = sush_common::keys::Signature,
-        SignedForJobStartRequest = sush_common::jobs::SignedJob,
+        SignedForJobStartRequestAndSignedWithX509 = sush_common::jobs::SignedJob,
         SessionClientNonce = sush_common::jobs::SessionClientNonce,
         SessionSeq = sush_common::jobs::SessionSeq,
         SessionServerNonce = sush_common::jobs::SessionServerNonce,

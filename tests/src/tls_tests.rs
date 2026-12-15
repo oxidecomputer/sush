@@ -8,11 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{read, read_to_string};
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
-use dropshot::{ConfigDropshot, HttpServer, ServerBuilder};
+use dropshot::{HttpServer, ServerBuilder};
 use function_name::named;
 use slog::Logger;
 use sprockets_tls_test_utils::{
@@ -30,24 +29,19 @@ use sush_api::sush_api_mod::api_description;
 use sush_api::version_policy;
 use sush_client::tls::client as tls_client;
 use sush_client::{AuthzSigner, Client, Error as ClientError};
-use sush_common::keys::EphemeralKey;
 use sush_common::targets::Cubbies;
 use sush_proxy::{ProxyServer, Sleds, Targets, platform_tls};
 use sush_server::{ApiServer, JobManager};
 
 use crate::test_utils::{
-    authz, crafted_proxy_pems, manager_and_test_root, test_baseboard_id, test_logger, test_pki,
-    vouched_proxy_pems,
+    authz, crafted_proxy_pems, dropshot_config, manager_and_test_root, test_baseboard_id,
+    test_logger, test_pki, vouched_proxy_pems,
 };
-
-fn local_addr() -> SocketAddr {
-    "127.0.0.1:0".parse().unwrap()
-}
+use sush_common::ssh_keys::SshEphemeralSigner;
 
 /// A full server behind a TLS proxy serving the given key and chain.
 struct ProxiedServer {
     url: String,
-    root: EphemeralKey,
     server: HttpServer<Arc<JobManager>>,
     shutdown_proxy: CancellationToken,
     _tx_targets: watch::Sender<Sleds>,
@@ -58,13 +52,10 @@ struct ProxiedServer {
 
 impl ProxiedServer {
     async fn start(log: Logger, key_path: &Utf8PathBuf, chain_path: &Utf8PathBuf) -> Self {
-        let (mgr, root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
+        let (mgr, _root, _dir, _shutdown) = manager_and_test_root(log.clone()).await;
         let api = api_description::<ApiServer>().unwrap();
         let server = ServerBuilder::new(api, Arc::new(mgr), log.clone())
-            .config(ConfigDropshot {
-                bind_address: local_addr(),
-                ..Default::default()
-            })
+            .config(dropshot_config())
             .version_policy(version_policy())
             .start()
             .expect("failed to start server");
@@ -74,7 +65,7 @@ impl ProxiedServer {
         let shutdown_proxy = CancellationToken::new();
         let proxy = ProxyServer::start(
             &log,
-            local_addr(),
+            "127.0.0.1:0".parse().unwrap(),
             Some(tls),
             targets,
             None,
@@ -84,7 +75,6 @@ impl ProxiedServer {
         .expect("can't start TLS proxy server");
         ProxiedServer {
             url: format!("https://{}", proxy.local_addr()),
-            root,
             server,
             shutdown_proxy,
             _tx_targets,
@@ -130,7 +120,7 @@ async fn client_tls_proxy_server() {
     let log = test_logger(function_name!());
     let (_pki_dir, pki) = test_pki("sush-tls-");
     let (key_path, chain_path) = vouched_proxy_pems(&pki);
-    let mut proxied = ProxiedServer::start(log, &key_path, &chain_path).await;
+    let proxied = ProxiedServer::start(log, &key_path, &chain_path).await;
 
     let signer = AuthzSigner::default();
     let client = Client::new_with_client(
@@ -143,7 +133,7 @@ async fn client_tls_proxy_server() {
         panic!("expected error response")
     };
     assert_eq!(unauthz.status(), 401, "expected 401 Unauthorized");
-    let (identity, credentials) = authz(&client, unauthz, &mut proxied.root).await;
+    let (identity, credentials) = authz(&client, unauthz, &SshEphemeralSigner::new()).await;
     signer.set(Some(credentials));
     let iam = client
         .iam()
